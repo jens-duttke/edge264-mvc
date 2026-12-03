@@ -244,3 +244,7 @@ level_violations 93 4 99ed18f841883b12
 # holds 4 frames of the size (tests/gen_level_1b.py). Taken for level 1.1 it held 9; the
 # trailing 4 bounds the frames one round of receiving delivers, single-threaded.
 level_1b 12 0 b75243884abe5b25 4
+# level_too_low: pictures larger than MaxFS of their level, with non-reference pictures
+# in reverse display order (tests/gen_level_too_low.py). The DPB of one frame derived
+# from the level output them out of order; the hash pins the POC order.
+level_too_low 6 0 5e13b31239faa325

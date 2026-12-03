@@ -327,3 +327,12 @@ own output.
   output trailed the decoding by 9 pictures. 12 frames; the trailing field
   bounds the frames one round of receiving delivers to 4 (9 before), checked
   single-threaded.
+
+- level_too_low.264: 256x256 pictures signaling level 1, whose MaxFS (Table
+  A-1) is 99 macroblocks, and one reference frame, without VUI: an IDR picture,
+  a reference P picture of POC 10, and non-reference P pictures of POC 8, 2, 4
+  and 6 (tests/gen_level_too_low.py). The DPB size derived from the level is one
+  frame, which output the non-reference pictures as they came, out of display
+  order. A level too low for the picture size (MaxFS, or a side longer than the
+  square root of 8 x MaxFS) now gives the largest DPB, 16 frames, and the
+  pictures come out in POC order. 6 frames; the hash pins the order.

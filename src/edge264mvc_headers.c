@@ -4122,6 +4122,21 @@ int ADD_VARIANT(parse_seq_parameter_set)(Edge264MvcDecoder *dec, Edge264MvcUnref
 		696320, 696320, 696320, 696320, 696320, 696320, 696320, 696320, 696320, 696320, // levels 6, 6.1 and 6.2
 		UINT_MAX // no limit beyond
 	};
+	static const uint32_t MaxFS[64] = { // Table A-1
+		99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, // levels 1 and 1b
+		396, // level 1.1
+		396, 396, 396, 396, 396, 396, 396, 396, 396, // levels 1.2, 1.3 and 2
+		792, // level 2.1
+		1620, 1620, 1620, 1620, 1620, 1620, 1620, 1620, 1620, // levels 2.2 and 3
+		3600, // level 3.1
+		5120, // level 3.2
+		8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, // levels 4 and 4.1
+		8704, // level 4.2
+		22080, 22080, 22080, 22080, 22080, 22080, 22080, 22080, // level 5
+		36864, 36864, // levels 5.1 and 5.2
+		139264, 139264, 139264, 139264, 139264, 139264, 139264, 139264, 139264, 139264, // levels 6, 6.1 and 6.2
+		UINT_MAX // no limit beyond
+	};
 	
 	// temp storage, committed if entire NAL is correct
 	Edge264MvcSeqParameterSet sps = {
@@ -4251,7 +4266,16 @@ int ADD_VARIANT(parse_seq_parameter_set)(Edge264MvcDecoder *dec, Edge264MvcUnref
 	int level = (level_idc == 11 && (constraint_set_flags & 1 << 4) &&
 		(profile_idc == 66 || profile_idc == 77 || profile_idc == 88)) ? 9 : min(level_idc, 63);
 	// contrary to H.10.2.1-f we force MaxDpbFrames a multiple of 2 for MVC
-	int MaxDpbFrames = min((MaxDpbMbs[level] / (unsigned)(sps.pic_width_in_mbs * sps.pic_height_in_mbs)) << mvc, 16);
+	unsigned PicSizeInMbs = sps.pic_width_in_mbs * sps.pic_height_in_mbs;
+	int MaxDpbFrames = min((MaxDpbMbs[level] / PicSizeInMbs) << mvc, 16);
+	// A level too low for the frame (A.3.1 c-e, A.3.2) or for the signaled
+	// max_num_ref_frames (A.3.1 h) is wrongly signaled, as many encoders and
+	// remuxes do, so the DPB size derived from it would bump pictures before their
+	// turn and output them out of order. Assume the largest DPB instead, as for a
+	// stream without any usable level.
+	unsigned side = max(sps.pic_width_in_mbs, sps.pic_height_in_mbs);
+	if (PicSizeInMbs > MaxFS[level] || side * side > (uint64_t)MaxFS[level] * 8 || (max_num_ref_frames << mvc) > MaxDpbFrames)
+		MaxDpbFrames = 16;
 	// A reference picture always occupies one DPB slot, so the reference set is
 	// >= 1 whenever any picture is kept for reference. Some encoders (x264 for
 	// single-frame / all-intra clips) signal max_num_ref_frames == 0 yet still

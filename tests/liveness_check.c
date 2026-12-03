@@ -14,9 +14,12 @@
 // the test suite. Each fixture is decoded the way a player does: a NAL the
 // decoder rejects (CORRUPT, UNSUPPORTED) is skipped, and the stream is always
 // ended and drained. Manifest lines: "<name> <expected_base_frames>
-// [<expected_rejected_nals> [<base_view_hash>]]" (0 and unchecked when left out,
-// or "-" for the hash; the hash is FNV-1a over the base view's samples in output
-// order, and a FAIL prints the one it got).
+// [<expected_rejected_nals> [<base_view_hash> [<max_frames_per_round>]]]" (0 and
+// unchecked when left out, or "-" for the hash; the hash is FNV-1a over the base
+// view's samples in output order, and a FAIL prints the one it got). The last
+// field bounds the frames one round of receiving delivers - after a NAL, or at
+// the end of the stream - which shows output held back for long; it is checked
+// single-threaded only, as worker threads deliver pictures whenever they finish.
 //
 // Self-contained: only edge264mvc.h + libc, like tests/conformance_check.c.
 // Usage: liveness_check run <manifest> <fixtures-dir>
@@ -79,6 +82,7 @@ typedef struct {
 	uint64_t hash; // FNV-1a of the base view's samples, in output order
 	int status;
 	int signal; // the signal a CRASHED child died of, or 0 if it exited
+	int most_per_round; // the most frames one round of receiving delivered
 } Outcome;
 
 static void hash_frame(Outcome *o, const Edge264MvcFrame *f) {
@@ -121,6 +125,8 @@ static Outcome decode_count(const uint8_t *buf, size_t size) {
 			o.frames++;
 			delivered++;
 		}
+		if (delivered > o.most_per_round)
+			o.most_per_round = delivered;
 		if (res == EDGE264MVC_AGAIN) {
 			// AGAIN => receive (done above) then send the same NAL again
 			if (delivered == 0 && ++no_progress >= STALL_LIMIT) {
@@ -135,11 +141,15 @@ static Outcome decode_count(const uint8_t *buf, size_t size) {
 		pos = next;
 	}
 	edge264mvc_send_end(dec);
+	int delivered = 0;
 	while (edge264mvc_receive_frame(dec, &f) == EDGE264MVC_OK) {
 		hash_frame(&o, &f);
 		edge264mvc_release_frame(dec, &f);
 		o.frames++;
+		delivered++;
 	}
+	if (delivered > o.most_per_round)
+		o.most_per_round = delivered;
 	edge264mvc_close(&dec);
 	return o;
 }
@@ -209,12 +219,14 @@ static int do_run(const char *manifest, const char *dir) {
 	}
 	char line[1024];
 	int total = 0, failed = 0;
+	const char *nt = getenv("EDGE264MVC_THREADS");
+	int single_threaded = !nt || atoi(nt) == 0 || atoi(nt) == 1; // as decode_count reads it
 	while (fgets(line, sizeof(line), mf)) {
 		if (line[0] == '#' || line[0] == '\n')
 			continue;
 		char name[512], expected_hash[32] = "-";
-		int expected, expected_rejected = 0;
-		if (sscanf(line, "%511s %d %d %31s", name, &expected, &expected_rejected, expected_hash) < 2) {
+		int expected, expected_rejected = 0, max_per_round = 0;
+		if (sscanf(line, "%511s %d %d %31s %d", name, &expected, &expected_rejected, expected_hash, &max_per_round) < 2) {
 			if (line[strspn(line, " \t\r\n")] == '\0')
 				continue; // a blank line
 			// a line that does not parse would drop its fixture without a word
@@ -255,6 +267,10 @@ static int do_run(const char *manifest, const char *dir) {
 		} else if (strcmp(expected_hash, "-") != 0 && strtoull(expected_hash, NULL, 16) != got.hash) {
 			printf(RED "FAIL" RESET " %s (base view hash %016llx, expected %s)\n",
 				name, (unsigned long long)got.hash, expected_hash);
+			failed++;
+		} else if (max_per_round > 0 && single_threaded && got.most_per_round > max_per_round) {
+			printf(RED "FAIL" RESET " %s (one round of receiving delivered %d frames, expected at most %d)\n",
+				name, got.most_per_round, max_per_round);
 			failed++;
 		}
 	}

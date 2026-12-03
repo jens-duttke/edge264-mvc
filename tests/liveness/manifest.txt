@@ -1,4 +1,4 @@
-# liveness fixtures: <name> <expected base-view frames> [<expected rejected NALs> [<base-view hash>]]
+# liveness fixtures: <name> <expected base-view frames> [<expected rejected NALs> [<base-view hash> [<most frames per round>]]]
 # Each fixture is decoded the way a player does: a NAL the decoder rejects
 # (CORRUPT, UNSUPPORTED) is skipped, and the stream is always ended and drained.
 # A decode that aborts on an assert or crashes FAILs as "crashed".
@@ -240,3 +240,7 @@ reflist_view_idc_base 2 1 86670503267b4b25
 # reference count above the level's DPB size, level 1b, and widths of 1024 macroblocks
 # and more, which are reported as unsupported (4 NALs) rather than clamped to 1023.
 level_violations 93 4 99ed18f841883b12
+# level_1b: level_idc 11 with constraint_set3_flag in Main profile, level 1b, whose DPB
+# holds 4 frames of the size (tests/gen_level_1b.py). Taken for level 1.1 it held 9; the
+# trailing 4 bounds the frames one round of receiving delivers, single-threaded.
+level_1b 12 0 b75243884abe5b25 4

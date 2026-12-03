@@ -4108,8 +4108,8 @@ int ADD_VARIANT(parse_seq_parameter_set)(Edge264MvcDecoder *dec, Edge264MvcUnref
 	};
 	static const char * const chroma_format_idc_names[4] = {"4:0:0", "4:2:0", "4:2:2", "4:4:4"};
 	static const uint32_t MaxDpbMbs[64] = {
-		396, 396, 396, 396, 396, 396, 396, 396, 396, 396, 396, // level 1
-		900, // levels 1b and 1.1
+		396, 396, 396, 396, 396, 396, 396, 396, 396, 396, 396, // levels 1 and 1b (level_idc 9)
+		900, // level 1.1 (level 1b with constraint_set3_flag, mapped to 9 below)
 		2376, 2376, 2376, 2376, 2376, 2376, 2376, 2376, 2376, // levels 1.2, 1.3 and 2
 		4752, // level 2.1
 		8100, 8100, 8100, 8100, 8100, 8100, 8100, 8100, 8100, // levels 2.2 and 3
@@ -4246,8 +4246,12 @@ int ADD_VARIANT(parse_seq_parameter_set)(Edge264MvcDecoder *dec, Edge264MvcUnref
 	sps.frame_mbs_only_flag = get_u1(&dec->gb);
 	sps.pic_height_in_mbs = pic_height_in_map_units << 1 >> sps.frame_mbs_only_flag;
 	int mvc = (dec->nal_unit_type == 15);
+	// level_idc 11 with constraint_set3_flag is level 1b in the Baseline, Main
+	// and Extended profiles (A.3.1, A.3.2), elsewhere coded as level_idc 9
+	int level = (level_idc == 11 && (constraint_set_flags & 1 << 4) &&
+		(profile_idc == 66 || profile_idc == 77 || profile_idc == 88)) ? 9 : min(level_idc, 63);
 	// contrary to H.10.2.1-f we force MaxDpbFrames a multiple of 2 for MVC
-	int MaxDpbFrames = min((MaxDpbMbs[min(level_idc, 63)] / (unsigned)(sps.pic_width_in_mbs * sps.pic_height_in_mbs)) << mvc, 16);
+	int MaxDpbFrames = min((MaxDpbMbs[level] / (unsigned)(sps.pic_width_in_mbs * sps.pic_height_in_mbs)) << mvc, 16);
 	// A reference picture always occupies one DPB slot, so the reference set is
 	// >= 1 whenever any picture is kept for reference. Some encoders (x264 for
 	// single-frame / all-intra clips) signal max_num_ref_frames == 0 yet still

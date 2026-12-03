@@ -7,7 +7,8 @@ comparable hash). Each fixture is decoded with a progress guard; the harness
 asserts it delivers the expected number of base-view frames without stalling,
 and that the decoder rejects the expected number of NALs (the third column of
 the manifest, 0 when left out), and, where a fourth column gives one, that the
-base view's samples hash to it. Like a player, the harness skips a rejected NAL,
+base view's samples hash to it, and where a fifth gives one, that no round of
+receiving delivers more frames than that (single-threaded). Like a player, the harness skips a rejected NAL,
 sends the next one and always ends and drains the stream. Each fixture runs in a
 forked child under a wall-clock timeout,
 so a deadlock where `decode_nal` itself never returns (which the
@@ -318,3 +319,11 @@ own output.
   Such a width, which the levels allow up to 1055 macroblocks but the decoder
   does not support, was clamped to 1023 and decoded into wrong pictures; it is
   reported as unsupported now. 93 frames, 4 rejected NALs.
+
+- level_1b.264: 176x144 pictures signaling level 1b as Main profile does,
+  `level_idc` 11 with `constraint_set3_flag` (A.3.2), an IDR picture and eleven
+  P pictures in display order, without VUI (tests/gen_level_1b.py). The level
+  was taken for level 1.1, whose DPB holds 9 such frames rather than 4, so the
+  output trailed the decoding by 9 pictures. 12 frames; the trailing field
+  bounds the frames one round of receiving delivers to 4 (9 before), checked
+  single-threaded.

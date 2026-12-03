@@ -745,6 +745,7 @@ struct Edge264MvcDecoder {
 	FrameMask output_frames; // bitfield for frames that are owned by the caller after get_frame and not yet returned
 	FrameMask non_base_frames; // bitfield for frames that are non-base views in MVC
 	FrameMask leading_frames; // bitfield for frames displayed before the non-IDR picture decoding resumed at, decoded but never output
+	FrameMask unpaired_frames; // base views that had no dependent view parsed when the next base view started, output alone (see get_frame)
 	FrameMask prev_short_term_frames; // state of short_term_frames for both views before current frame
 	FrameMask prev_long_term_frames; // state of long_term_frames for both views before current frame
 	FrameMask field_frames; // slots holding field pictures rather than a frame (interlaced)

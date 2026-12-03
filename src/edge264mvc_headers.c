@@ -297,6 +297,10 @@ static void catch_up_dependent_bumps(Edge264MvcDecoder *dec) {
 			if (same_access_unit(dec, front, d) && (dep < 0 || dec->FrameIds[d] < dec->FrameIds[dep]))
 				dep = d;
 		}
+		// a base view that none can come for any more is output alone (see
+		// unpaired_frames), so a draining caller would not hold there either
+		if (dep < 0 && (dec->unpaired_frames >> front & 1))
+			continue;
 		if (dep < 0)
 			return; // not parsed yet - a single-threaded draining caller would hold here
 		if (!(dec->output_frames & (FrameMask)1 << dep)) {
@@ -3132,6 +3136,7 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 			dec->FrameNums[i] = dec->PrevRefFrameNum[non_base_view] = FrameNum;
 			dec->FrameIds[i] = ++dec->prevFrameId;
 			dec->ConcealIds[i] = 0;
+			dec->unpaired_frames &= ~((FrameMask)1 << i);
 			int PicOrderCnt = 0;
 			unsigned absFrameNum = FrameNum - dec->IdrFrameNum[non_base_view]; // counted from the IDR picture, as above
 			if (sps->pic_order_cnt_type == 2) {
@@ -3262,6 +3267,7 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		// its view, now so that it does not depend on the thread timing. POCs
 		// restart at an IDR picture, which takes the latest one instead.
 		dec->ConcealIds[currPic] = 0;
+		dec->unpaired_frames &= ~((FrameMask)1 << currPic);
 		if (!dec->interlaced) {
 			FrameMask same_views = non_base_view ? dec->non_base_frames : ~dec->non_base_frames;
 			int32_t poc = min(dec->TopFieldOrderCnt, dec->BottomFieldOrderCnt);
@@ -3287,6 +3293,23 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 			dec->AuBaseIds[0][currPic] = dec->lastBaseId;
 			dec->AuBaseIds[1][currPic] = dec->lastBaseId && dec->TopFieldOrderCnt == dec->lastBasePoc ? -1 : 0;
 		} else {
+			// The dependent view of an access unit is sent next to its base view
+			// (H.7.4.1.2.4), so a base view without one by the time the next base
+			// view starts never gets one (a stream switching from 3D to 2D without
+			// an end of sequence, or a dropped dependent view): mark it to be output
+			// alone, rather than held until the queue fills, which froze the output
+			// for over a hundred frames at a time. Deciding it here rather than at
+			// output keeps it independent of when the picture completes, hence of
+			// the thread timing.
+			FrameMask deps = dec->to_get_frames & dec->non_base_frames;
+			for (FrameMask b = dec->to_get_frames & ~dec->non_base_frames & ~dec->unpaired_frames; b; b &= b - 1) {
+				int i = mask_ctz(b);
+				FrameMask d = deps;
+				while (d && !same_access_unit(dec, i, mask_ctz(d)))
+					d &= d - 1;
+				if (!d)
+					dec->unpaired_frames |= (FrameMask)1 << i;
+			}
 			dec->lastBaseId = dec->FrameIds[currPic] + 1;
 			dec->lastBasePoc = dec->TopFieldOrderCnt;
 			for (FrameMask d = dec->non_base_frames; d; d &= d - 1) {

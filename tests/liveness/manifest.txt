@@ -248,3 +248,8 @@ level_1b 12 0 b75243884abe5b25 4
 # in reverse display order (tests/gen_level_too_low.py). The DPB of one frame derived
 # from the level output them out of order; the hash pins the POC order.
 level_too_low 6 0 5e13b31239faa325
+# mvc_3d_to_2d: a stereo stream followed by its base view alone, four times over
+# (tests/gen_mvc_3d_to_2d.py). Each base picture after the switch was held for a
+# dependent view until the stream ended; the trailing 4 bounds the frames one round of
+# receiving delivers (32 before), single-threaded.
+mvc_3d_to_2d 40 0 efc5100a37acd325 4

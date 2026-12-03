@@ -336,3 +336,13 @@ own output.
   order. A level too low for the picture size (MaxFS, or a side longer than the
   square root of 8 x MaxFS) now gives the largest DPB, 16 frames, and the
   pictures come out in POC order. 6 frames; the hash pins the order.
+
+- mvc_3d_to_2d.264: the stereo stream mvc_display_ordering followed by its base
+  view alone, four times over, without an end of sequence in between
+  (tests/gen_mvc_3d_to_2d.py), as a broadcast or a playlist switching from 3D to
+  2D. Every base picture after the switch was held for a dependent view that
+  could not come any more, until the output queue filled or the stream ended:
+  a player received nothing for a long time, then everything at once. A base
+  view without a dependent view by the time the next base view starts is now
+  output alone at once. 40 frames; the trailing field bounds the frames one
+  round of receiving delivers to 4 (32 before), checked single-threaded.

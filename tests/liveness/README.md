@@ -25,10 +25,12 @@ multithreaded (`EDGE264MVC_THREADS=8` and `-1`), where these deadlocks surface.
 
 - dpb_frame_num_gap.264: a frame_num gap (8.2.5.2) where every reference slot
   is already long-term, so no short-term slot can be reclaimed for the inferred
-  non-existing frames. edge264 used to abort on assert(sref_slots > 0); it now
-  rejects the non-conformant frame with EBADMSG (ffmpeg likewise only reports an
-  error). The picture before the gap is delivered and the one after it rejected:
-  1 frame, 1 rejected NAL; a regressed assert FAILs as "crashed".
+  non-existing frames. edge264 used to abort on assert(sref_slots > 0); it then
+  rejected the non-conformant picture, which left the gap in place, so every
+  later picture hit it too and was rejected up to the next IDR picture. No frame
+  is inferred for the gap now, and the picture after it is decoded as if the gap
+  had been filled: 2 frames, no rejected NAL; a regressed assert FAILs as
+  "crashed".
 
 - tall_progressive.264: a synthetic single progressive IDR of 1x540 MBs
   (16x8640px), generated with tests/gen_avc.py. Its height exceeds the 528-row

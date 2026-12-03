@@ -3037,12 +3037,13 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		int sref_slots = sps->max_num_ref_frames - mask_popcount(same_views & dec->prev_long_term_frames & ~dec->prev_short_term_frames);
 		// A frame_num gap needs a short-term slot to hold the inferred
 		// non-existing frames. If every reference slot is already long-term there
-		// is none to reclaim - a non-conformant stream. Reject it gracefully (no
-		// frame has been allocated yet, currPic < 0) instead of aborting on the
-		// old assert(sref_slots > 0) or proceeding into a stalled DPB state.
+		// is none to reclaim - a non-conformant stream (8.2.5.2 assumes one). Infer
+		// no frame then and decode the picture as if the gap had been filled:
+		// rejecting it left PrevRefFrameNum behind, so every later picture hit the
+		// same gap and was rejected too, up to the next IDR picture.
+		int non_existing = max(min(gap - 1, sref_slots), 0);
 		if (sref_slots <= 0)
-			return print_dec(dec, "  decode_NAL_result: %s\n", EBADMSG);
-		int non_existing = min(gap - 1, sref_slots);
+			dec->PrevRefFrameNum[non_base_view] = dec->FrameNum - 1;
 		for (int num_srefs = non_existing + mask_popcount(same_views & dec->prev_short_term_frames); num_srefs > sref_slots; num_srefs--) {
 			int unref = 0, lowest = INT_MAX;
 			for (FrameMask r = same_views & dec->prev_short_term_frames; r; r &= r - 1) {

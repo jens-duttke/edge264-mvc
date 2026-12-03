@@ -16,9 +16,11 @@ mvc_unpaired_base 9
 # decoder flushes it and delivers all 9. Regression (end_of_sequence flush) =>
 # stall (8 of 9).
 mvc_unpaired_base_eos 9
-# dpb_frame_num_gap: a frame_num gap where every reference slot is long-term; the
-# picture after the gap is rejected (1 NAL) and the picture before it delivered (1).
-dpb_frame_num_gap 1 1
+# dpb_frame_num_gap: a frame_num gap where every reference slot is long-term, so no
+# frame can be inferred for it. The picture after the gap is decoded as if the gap
+# had been filled (8.2.5.2), and both pictures are delivered (2). Rejecting it left
+# the gap in place for every later picture up to the next IDR picture.
+dpb_frame_num_gap 2
 # tall_progressive: a 1x540-MB (16x8640px) progressive IDR. The SPS height bound
 # "527 << frame_mbs_only_flag" is read before the flag is parsed (always 527),
 # clamping progressive height at 528 rows and stalling the DPB. ffmpeg decodes

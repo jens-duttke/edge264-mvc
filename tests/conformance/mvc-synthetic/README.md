@@ -118,6 +118,17 @@ decoder reproduces that hash. Run it from the repo root:
   shape is what exposes it. Its `.yaml` is produced by
   `tests/gen_interview_reflist_stream.py`.
 
+- **mvc_mmco5_absent_view** (6 frames) - taken from edge264's tests
+  (`mvc-mmco5-absent-view.264` and its `.yaml`, generated with edge264's `gen_avc.py`,
+  which supports more syntax than ours). The base view of the third access unit carries
+  `memory_management_control_operation` 5, its dependent view none, and the fifth access
+  unit has no dependent view. A memory_management_control_operation 5 resets the picture
+  order count of its picture, so the dependent view of that access unit, which keeps its
+  own, no longer had the POC of its base view and came out alone; and since marking is
+  per view (H.7.4.3.3), the dependent views after it still predicted from the
+  references from before the reset. A base view with MMCO5 now takes the dependent view
+  of its access unit along: its references are cleared and its POC reset as well. The
+  hashes are the decoder's output (no reference decoder handles the absent view alike).
 - **mvc_mmco5_pairing** (3 frames) - **path coverage** for MMCO5
   (`memory_management_control_operation == 5`, the reference-marking reset) in the MVC
   path. The third access unit issues an MMCO5 in *both* views; the fixture confirms the

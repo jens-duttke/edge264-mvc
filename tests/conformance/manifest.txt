@@ -297,6 +297,12 @@ mvc-synthetic/mvc_late_dependent 4 1 a048378e15cb9b259ead3cfae1ebfce4 db3681d956
 # aborts here, run forked so it FAILs cleanly.
 mvc-synthetic/mvc_interview_reflist 2 1 db3681d9568edf2599f4c9f5e2cf4ce4 f372da8cb6f0df25d0ef1f058e1c4ce4
 mvc-synthetic/mvc_mmco5_pairing 3 1 696a95091c933d253656812f9555a4e4 696a95091c933d253656812f9555a4e4
+# mvc_mmco5_absent_view (edge264's tests/mvc-mmco5-absent-view; see mvc-synthetic/README.md):
+# a memory_management_control_operation 5 in the base view only, then an access unit
+# without its dependent view. The dependent view of the MMCO5 access unit must come out
+# paired, and the dependent views after it must not predict from references the MMCO5
+# cleared. The hashes are the decoder's output.
+mvc-synthetic/mvc_mmco5_absent_view 6 1 d3d781195b9457253c4e6de388aeace4 245fdeaafa99f9258bcf0d90a3df54e4
 mvc-synthetic/mvc_dependent_frame_num_gap 12 1 20fc95a352de8b25f2685fdbf0debce4 20fc95a352de8b25f2685fdbf0debce4 1
 mvc-synthetic/mvc_same_poc_pairing 320 1 304d38b6a717a325d5ef60a801e09ce4 304d38b6a717a325d5ef60a801e09ce4 1
 mvc-synthetic/mvc_display_ordering 8 1 0b51b61ff4711325ac6af977efce9ce4 95190a3f40631325987912b2f2731ce4

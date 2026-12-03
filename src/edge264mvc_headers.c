@@ -85,6 +85,30 @@ static void unset_currPic(Edge264MvcDecoder *dec) {
 		}
 		memcpy(dec->prev_LongTermFrameIdx, dec->LongTermFrameIdx, sizeof(dec->LongTermFrameIdx));
 	}
+	// A memory_management_control_operation 5 in the base view of an access unit
+	// alone (a damaged stream: it restarts the order count of that view only,
+	// against H.8.1) made its dependent view keep the order count and references
+	// of the previous sequence, so that no later access unit paired until the next
+	// IDR picture, and the dependent views predicted from stale references. Apply
+	// it to the dependent view of the access unit too, as if it carried it.
+	if (non_base_view && dec->currPic_au_mmco5 && !dec->currPic_mmco5 && !dec->interlaced) {
+		int c = dec->currPic;
+		FrameMask keep = dec->currPic_marked ? (FrameMask)1 << c : 0;
+		dec->prev_short_term_frames &= ~dec->non_base_frames | keep;
+		dec->prev_long_term_frames &= ~dec->non_base_frames | keep;
+		for (int p = 0; p < 2; p++) {
+			dec->prev_short_term_fields[p] &= ~dec->non_base_frames | keep;
+			dec->prev_long_term_fields[p] &= ~dec->non_base_frames | keep;
+		}
+		int32_t tempPicOrderCnt = minw(dec->FieldOrderCnt[0][c], dec->FieldOrderCnt[1][c]);
+		dec->FieldOrderCnt[0][c] = (int)((unsigned)dec->FieldOrderCnt[0][c] - tempPicOrderCnt);
+		dec->FieldOrderCnt[1][c] = (int)((unsigned)dec->FieldOrderCnt[1][c] - tempPicOrderCnt);
+		dec->FrameNums[c] = 0;
+		dec->IdrFrameNum[1] = 0;
+		dec->PrevRefFrameNum[1] = 0;
+		dec->prevPicOrderCnt[1] = dec->FieldOrderCnt[0][c];
+		dec->leading_frames &= ~((FrameMask)1 << c);
+	}
 	if (!non_base_view)
 		dec->basePic = dec->currPic;
 	dec->currPic = -1;
@@ -1608,6 +1632,11 @@ static void parse_dec_ref_pic_marking(Edge264MvcDecoder *dec, Edge264MvcSeqParam
 				}
 			}
 			if (memory_management_control_operation == 5) { // dereference all frames
+				dec->currPic_mmco5 = 1;
+				if (dec->nal_unit_type != 20) {
+					dec->mmco5_base_id = dec->FrameIds[dec->currPic] + 1;
+					dec->mmco5_base_poc = dec->TopFieldOrderCnt;
+				}
 				dec->short_term_frames = dec->long_term_frames = 0;
 				dec->FrameNums[dec->currPic] = 0;
 				dec->IdrFrameNum[dec->non_base_frames >> dec->currPic & 1] = 0; // the FrameNum of the next pictures restarts too
@@ -3251,6 +3280,9 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		// one whose POC is that of the base view parsed right before it belongs to
 		// that one, and -1 keeps the next base view from being taken for its own;
 		// otherwise it was sent before its base view, the next one parsed
+		dec->currPic_mmco5 = 0;
+		dec->currPic_au_mmco5 = non_base_view && dec->mmco5_base_id && dec->mmco5_base_id == dec->lastBaseId &&
+			dec->TopFieldOrderCnt == dec->mmco5_base_poc;
 		if (non_base_view) {
 			dec->AuBaseIds[0][currPic] = dec->lastBaseId;
 			dec->AuBaseIds[1][currPic] = dec->lastBaseId && dec->TopFieldOrderCnt == dec->lastBasePoc ? -1 : 0;

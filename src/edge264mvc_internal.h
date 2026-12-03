@@ -700,6 +700,10 @@ struct Edge264MvcDecoder {
 	int8_t currPic; // index of current incomplete frame, or -1
 	int8_t currPic_marked; // the last slice of currPic marked it as reference, even if it then discarded it
 	int8_t currPic_reference; // the first slice of currPic has nal_ref_idc != 0 (7.4.1.2.4)
+	int8_t currPic_mmco5; // a slice of currPic carried memory_management_control_operation 5
+	int8_t currPic_au_mmco5; // currPic is a dependent view whose base view carried memory_management_control_operation 5 (see unset_currPic)
+	int32_t mmco5_base_id; // 1 + FrameIds of the last base view that carried memory_management_control_operation 5, 0 for none
+	int32_t mmco5_base_poc; // its TopFieldOrderCnt before the operation reset it
 	int8_t basePic; // index of last base frame for cross-reference in MVC
 	int8_t currVp; // currPic, plus FIELD_ID for a bottom field picture
 	int8_t currField; // structure of currPic: 0 for a frame, 1 + bottom_field_flag for a field

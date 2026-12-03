@@ -236,3 +236,7 @@ pps_ids 15 5 5dc3dcd10dcfb825
 # reference). It took the base view of the access unit, its own picture in a stereo
 # stream; it is rejected now, and its macroblock concealed from the closest reference.
 reflist_view_idc_base 2 1 86670503267b4b25
+# level_violations (from edge264's tests): pictures larger than their level allows, a
+# reference count above the level's DPB size, level 1b, and widths of 1024 macroblocks
+# and more, which are reported as unsupported (4 NALs) rather than clamped to 1023.
+level_violations 93 4 99ed18f841883b12

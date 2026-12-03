@@ -310,3 +310,11 @@ own output.
   in a 2D one (here the IDR picture, so the output looked right). Such a slice
   is rejected now and its macroblock concealed from the closest reference.
   2 frames, 1 rejected NAL (none before).
+
+- level_violations.264 (from edge264's tests, using syntax our
+  `tests/gen_avc.py` lacks, so it regenerates only with edge264's): sequences
+  of pictures larger than their level allows, of more references than the DPB
+  of their level holds, of level 1b and of widths of 1024 to 1055 macroblocks.
+  Such a width, which the levels allow up to 1055 macroblocks but the decoder
+  does not support, was clamped to 1023 and decoded into wrong pictures; it is
+  reported as unsupported now. 93 frames, 4 rejected NALs.

@@ -4227,9 +4227,15 @@ int ADD_VARIANT(parse_seq_parameter_set)(Edge264MvcDecoder *dec, Edge264MvcUnref
 	}
 	
 	// Max width is imposed by some int16 storage, wait for actual needs to push it.
+	// Levels 6 to 6.2 allow widths up to 1055 macroblocks (A.3.2 d), which are
+	// reported as unsupported rather than clamped to a wrong frame size.
 	int max_num_ref_frames = get_ue16(&dec->gb, 16);
 	int gaps_in_frame_num_value_allowed_flag = get_u1(&dec->gb);
-	sps.pic_width_in_mbs = get_ue16(&dec->gb, 1022) + 1;
+	sps.pic_width_in_mbs = get_ue16(&dec->gb, 1054) + 1;
+	if (sps.pic_width_in_mbs > 1023) {
+		ret = ENOTSUP;
+		sps.pic_width_in_mbs = 1023;
+	}
 	// frame_mbs_only_flag is not parsed until the next line, so the historical
 	// bound "527 << sps.frame_mbs_only_flag" always evaluated with the zero-
 	// initialized flag (== 527), wrongly clamping tall *progressive* streams

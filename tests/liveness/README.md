@@ -294,3 +294,10 @@ own output.
   picture without a reference to conceal from is filled with mid-grey, like a
   frame inferred for a frame_num gap without a picture to copy. 2 frames, 1
   rejected NAL.
+
+- pps_ids.264 (from edge264's tests, using syntax our `tests/gen_avc.py` lacks,
+  so it regenerates only with edge264's): picture parameter sets of many ids,
+  each picture's samples telling which one decoded it. `pic_parameter_set_id`
+  256, one past the range, was clamped onto 255, so the PPS of id 256 replaced
+  the one of id 255 and the slices naming 256 decoded with it. Both are
+  rejected now. 15 frames, 5 rejected NALs.

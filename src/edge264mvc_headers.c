@@ -2705,7 +2705,8 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 	int slice_type = get_ue16(&dec->gb, 9);
 	slice_type = (dec->nal_unit_type == 5 || sps->max_num_ref_frames == 0) ? 2 : slice_type; // enforce condition in 7.4.3
 	t->slice_type = (slice_type < 5) ? slice_type : slice_type - 5;
-	int pic_parameter_set_id = get_ue16(&dec->gb, 255);
+	unsigned pps_id_coded = get_ue16(&dec->gb, 256);
+	int pic_parameter_set_id = minu(pps_id_coded, 255);
 	log_dec(dec, "  first_mb_in_slice: %u\n"
 		"  slice_type: %u # %s%s\n"
 		"  pic_parameter_set_id: %u\n",
@@ -2714,6 +2715,8 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		pic_parameter_set_id);
 	if (t->slice_type > 3)
 		return print_dec(dec, "  decode_NAL_result: %s\n", ENOTSUP); // exit now if the rest of the slice can't be correctly parsed
+	if (pps_id_coded > 255) // beyond the range of 7.4.3, no PPS to decode with
+		return print_dec(dec, "  decode_NAL_result: %s\n", EBADMSG);
 	t->pps = dec->PPS[pic_parameter_set_id];
 	// An SP slice is parsed as a P slice, whose P macroblocks then decode with
 	// the SP process (8.6.1). That process is implemented for the Extended
@@ -3667,7 +3670,10 @@ int ADD_VARIANT(parse_pic_parameter_set)(Edge264MvcDecoder *dec,  Edge264MvcUnre
 	};
 	int ret = 0;
 	
-	int pic_parameter_set_id = get_ue16(&dec->gb, 255);
+	// an id beyond 255 (7.4.2.2) is rejected below, rather than clamped onto
+	// PPS 255 and replacing it
+	unsigned pps_id_coded = get_ue16(&dec->gb, 256);
+	int pic_parameter_set_id = minu(pps_id_coded, 255);
 	get_ue16(&dec->gb, 31); // seq_parameter_set_id
 	pps.entropy_coding_mode_flag = get_u1(&dec->gb);
 	pps.bottom_field_pic_order_in_frame_present_flag = get_u1(&dec->gb);
@@ -3758,7 +3764,7 @@ int ADD_VARIANT(parse_pic_parameter_set)(Edge264MvcDecoder *dec,  Edge264MvcUnre
 	}
 	
 	// decoding errors have more precedence over unsupported features (in case errors enabled them)
-	if (!rbsp_end(&dec->gb, 1))
+	if (!rbsp_end(&dec->gb, 1) || pps_id_coded > 255)
 		ret = EBADMSG;
 	if (ret == 0) {
 		dec->PPS[pic_parameter_set_id] = pps;

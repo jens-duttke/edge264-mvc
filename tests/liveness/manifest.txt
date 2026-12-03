@@ -227,3 +227,7 @@ reflist_missing_lref 2 1 86670503267b4b25
 # picture without one; it is rejected, and its macroblock concealed in mid-grey rather
 # than black.
 self_referencing_slice 2 1 a048378e15cb9b25
+# pps_ids (from edge264's tests): picture parameter sets of many ids, one with the
+# out-of-range id 256, which took the place of PPS 255. The 5 rejected NALs include that
+# PPS and the slices naming id 256.
+pps_ids 15 5 5dc3dcd10dcfb825

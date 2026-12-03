@@ -1915,7 +1915,11 @@ static int parse_ref_pic_list_modification(Edge264MvcDecoder *dec, Edge264MvcSeq
 				log_dec(dec, "[\"%s\",%+lld],",
 					modification_of_pic_nums_idc < 2 ? "sref" : modification_of_pic_nums_idc == 2 ? "lref" : "view",
 					modification_of_pic_nums_idc % 4 == 0 ? -(long long)num - 1 : (long long)num + (modification_of_pic_nums_idc != 2));
-				int pic = basePic; // for modification_of_pic_nums_idc == 4 and 5
+				// modification_of_pic_nums_idc 4 and 5 name the inter-view reference,
+				// which only a dependent view has (H.7.4.3.1.1); in a base-view slice
+				// basePic is merely the previous base picture, possibly a non-reference
+				// or a slot reused since, so leave -1 for the fix-up below
+				int pic = dec->nal_unit_type == 20 ? basePic : -1;
 				if (modification_of_pic_nums_idc < 2) {
 					picNumLX = (modification_of_pic_nums_idc == 0) ? picNumLX - (num + 1) : picNumLX + (num + 1);
 					unsigned MaskFrameNum = (1 << sps->log2_max_frame_num) - 1;
@@ -1982,10 +1986,12 @@ static int parse_ref_pic_list_modification(Edge264MvcDecoder *dec, Edge264MvcSeq
 	// picture predicting from itself reads its own undecoded samples single-
 	// threaded, and waits forever on its own progress multithreaded. Without
 	// any other picture to refer to (e.g. a P slice in an IDR picture), reject
-	// the slice as corrupt.
+	// the slice as corrupt. When no active entry is valid, the entries past
+	// num_ref_idx_active still hold the initial list that a modification shifted
+	// out, whose first picture is the closest reference (8.2.4.2).
 	for (int l = 0; l <= t->slice_type; l++) {
 		int valid = -1;
-		for (int i = 0; i < t->pps.num_ref_idx_active[l] && valid < 0; i++) {
+		for (int i = 0; i < 32 && valid < 0; i++) {
 			if ((unsigned)t->RefPicList[l][i] < MAX_FRAMES && t->RefPicList[l][i] != dec->currVp)
 				valid = t->RefPicList[l][i];
 		}

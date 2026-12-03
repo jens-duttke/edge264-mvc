@@ -301,3 +301,12 @@ own output.
   256, one past the range, was clamped onto 255, so the PPS of id 256 replaced
   the one of id 255 and the slices naming 256 decoded with it. Both are
   rejected now. 15 frames, 5 rejected NALs.
+
+- reflist_view_idc_base.264 (from edge264's tests): a P slice of the base view
+  with `modification_of_pic_nums_idc` naming an inter-view reference, which only
+  a slice of a dependent view can have (H.7.4.3.1.1). The decoder inserted the
+  base view of the current access unit there, which for a slice of the base
+  view is its own picture in a stereo stream, and whatever base view came last
+  in a 2D one (here the IDR picture, so the output looked right). Such a slice
+  is rejected now and its macroblock concealed from the closest reference.
+  2 frames, 1 rejected NAL (none before).

@@ -14,9 +14,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_avc
 out = sys.argv[1] if len(sys.argv) > 1 else "tests/conformance/2d-synthetic/weighted_denom7.264"
 
-class Weights(dict): # gen_avc reads the first entry by attribute and the others as dicts
-	__getattr__ = dict.__getitem__
-
 W, H = 4, 2
 sps = dict(nal_ref_idc=3, nal_unit_type=7, profile_idc=77, constraint_set_flags=[0, 0, 0, 0, 0, 0],
 	level_idc=3.0, log2_max_frame_num=4, pic_order_cnt_type=0, log2_max_pic_order_cnt_lsb=5, max_num_ref_frames=2,
@@ -58,8 +55,8 @@ def b_picture(poc, weights):
 		pic_parameter_set_id=0, frame_num={"bits": 4, "absolute": 2},
 		pic_order_cnt={"type": 0, "bits": 5, "absolute": poc}, direct_spatial_mv_pred_flag=1,
 		num_ref_idx_active={"override_flag": 0, "l0": 1, "l1": 1},
-		explicit_weights_l0=[Weights({p: f"*{w0}>>7+{o0}" for p in ("Y", "Cb", "Cr")})],
-		explicit_weights_l1=[Weights({p: f"*{w1}>>7+{o1}" for p in ("Y", "Cb", "Cr")})],
+		explicit_weights_l0=[{p: f"*{w0}>>7+{o0}" for p in ("Y", "Cb", "Cr")}],
+		explicit_weights_l1=[{p: f"*{w1}>>7+{o1}" for p in ("Y", "Cb", "Cr")}],
 		slice_qp_delta=0, disable_deblocking_filter_idc=1, macroblocks_cavlc=[{"mb_skip_run": W * H}])
 
 nals = [sps, pps, ref_picture(5, 7, 0, 0, 0), ref_picture(1, 5, 1, 12, 41)]

@@ -181,8 +181,11 @@ def gen_slice_layer_without_partitioning(bits, f, slice):
 					bits = gen_ue(bits, diff if field == "lref" else abs(diff) - 1)
 				bits = gen_ue(bits, 3)
 		if "explicit_weights_l0" in vars(slice):
-			bits = gen_ue(bits, int(re.findall(r"\d+", slice.explicit_weights_l0[0].Y)[1]))
-			bits = gen_ue(bits, int(re.findall(r"\d+", slice.explicit_weights_l0[0].Cb)[1]))
+			# the denominators, from the first entry, a dict as YAML gives it
+			first = slice.explicit_weights_l0[0]
+			first = first if isinstance(first, dict) else vars(first)
+			bits = gen_ue(bits, int(re.findall(r"\d+", first["Y"])[1]))
+			bits = gen_ue(bits, int(re.findall(r"\d+", first["Cb"])[1]))
 			for i in range(slice_type + 1):
 				for ref in map_dicts(vars(slice)[f"explicit_weights_l{i}"]):
 					# one flag for luma, then one for both chroma planes (7.3.3.2)

@@ -262,7 +262,8 @@ multithreaded (`EDGE264MVC_THREADS=8` and `-1`), where these deadlocks surface.
   had run and opened a new picture for it, with the same POC, which never came
   out, so the decoded half was lost and the next picture predicted from the
   concealed one. 3 frames, 1 rejected NAL; the hash pins the decoded bottom half
-  in the P pictures.
+  in the P pictures, and the top half concealed from the IDR picture, the
+  reference closest in display order.
 
 - duplicate_last_slice.264: 32x16 pictures of two I_PCM macroblocks coded as two
   slices each, the second slice of the IDR picture sent twice, with
@@ -272,3 +273,22 @@ multithreaded (`EDGE264MVC_THREADS=8` and `-1`), where these deadlocks surface.
   single-threaded the picture was already output when the copy ran, with worker
   threads usually not, so the flag differed between the two (`make check-stress`
   compares the flags of every run). 2 frames, no rejected NAL.
+
+Several of the fixtures below come from edge264's tests (`tests/<name>.264`
+there, with `-` in place of `_`), with the `.yaml` each was generated from by
+edge264's `gen_avc.py`; a comment at the top of each describes the stream.
+edge264-mvc does not always resolve them as edge264 does, so the hashes are its
+own output.
+
+- reflist_missing_lref.264 (from edge264's tests): an IDR picture of two I_PCM
+  macroblocks (64, 192), then a picture whose second slice, a P slice, modifies
+  its reference list to a long-term picture that does not exist. The slice is
+  rejected, and its macroblock was concealed in black; it is concealed from the
+  closest reference now, the IDR picture (192). 2 frames, 1 rejected NAL.
+
+- self_referencing_slice.264 (from edge264's tests): a non-IDR picture without
+  references, whose second slice is a B slice without any reference. That slice
+  is rejected, and its macroblock is concealed in mid-grey rather than black: a
+  picture without a reference to conceal from is filled with mid-grey, like a
+  frame inferred for a frame_num gap without a picture to copy. 2 frames, 1
+  rejected NAL.

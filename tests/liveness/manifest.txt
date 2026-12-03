@@ -209,10 +209,19 @@ mvc_requeue_dependent 45
 # missing picture) - tests/gen_rejected_first_slice.py. The second slice belongs to
 # the same picture (7.4.1.2.4); taken for a new picture, it was decoded into a picture
 # of the same POC that never came out, so the picture after it predicted from a
-# fully concealed one. The hash pins the decoded bottom half in both pictures.
-rejected_first_slice 3 1 40d5742d25259b25
+# fully concealed one. The hash pins the decoded bottom half in both pictures, and
+# the top half concealed from the IDR picture, the closest reference.
+rejected_first_slice 3 1 db0527c6ac2d4f25
 # duplicate_last_slice: the second of the two slices of an IDR picture sent twice, with
 # max_num_reorder_frames 0 (tests/gen_duplicate_last_slice.py). The copy starts at a
 # macroblock the first one decoded and ends there; check-stress compares the flags of
 # every multithreaded run with the single-threaded one, which output the picture first.
 duplicate_last_slice 2 0
+# reflist_missing_lref (from edge264's tests, see README.md): a P slice whose reference
+# list modification names a missing long-term picture; it is rejected, and its macroblock
+# concealed from the closest reference (192) rather than black.
+reflist_missing_lref 2 1 86670503267b4b25
+# self_referencing_slice (from edge264's tests): a B slice without any reference in a
+# picture without one; it is rejected, and its macroblock concealed in mid-grey rather
+# than black.
+self_referencing_slice 2 1 a048378e15cb9b25

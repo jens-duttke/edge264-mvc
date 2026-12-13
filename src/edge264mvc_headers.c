@@ -3201,6 +3201,7 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 			dec->FrameNum == dec->FrameNums[s] && (dec->nal_ref_idc != 0) == dec->field_slot_reference[non_base_view] &&
 			non_base_view == (dec->non_base_frames >> s & 1)) {
 			dec->currPic = s;
+			dec->currPic_added = dec->to_get_frames >> s & 1;
 			dec->currPic_reference = dec->nal_ref_idc != 0;
 			dec->FieldOrderCnt[t->bottom_field_flag][s] = dec->TopFieldOrderCnt;
 			dec->started_fields |= (FrameMask)1 << (s + t->bottom_field_flag * FIELD_ID);
@@ -3242,6 +3243,7 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 			(ret = alloc_frame(dec, currPic)))
 			return ret;
 		dec->currPic = currPic;
+		dec->currPic_added = 0;
 		dec->currPic_reference = dec->nal_ref_idc != 0;
 		for (int p = 0; p < 2; p++) {
 			FrameMask clear = ~((FrameMask)1 << currPic);
@@ -3484,7 +3486,11 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 	}
 	
 	// add the new frame into the DPB if not done already (C.4.5)
-	if (!(dec->to_get_frames & (FrameMask)1 << dec->currPic)) {
+	// reason: once received and released, a picture is no longer in
+	// to_get_frames, so a later slice of it (an access unit sent again) added it
+	// a second time and it came out twice, single-threaded only
+	if (!dec->currPic_added) {
+		dec->currPic_added = 1;
 		FrameMask short_term_frames = dec->prev_short_term_frames & ~same_views | dec->short_term_frames;
 		FrameMask long_term_frames = dec->prev_long_term_frames & ~same_views | dec->long_term_frames;
 		FrameMask reference_frames = short_term_frames | long_term_frames;

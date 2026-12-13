@@ -277,6 +277,14 @@ multithreaded (`EDGE264MVC_THREADS=8` and `-1`), where these deadlocks surface.
   threads usually not, so the flag differed between the two (`make check-stress`
   compares the flags of every run). 2 frames, no rejected NAL.
 
+- resent_picture.264: the stream of duplicate_last_slice with both slices of the
+  IDR picture sent again after it, as a transport stream retransmitting an
+  access unit gives it (tests/gen_resent_picture.py). The copies belong to the
+  IDR picture (7.4.1.2.4) and decode no macroblock. Single-threaded, the picture
+  was received and released by then, so it was no longer held for output, and
+  the copies added it to the DPB again: it came out twice. A picture now enters
+  the DPB once. 2 frames, no rejected NAL.
+
 Several of the fixtures below come from edge264's tests (`tests/<name>.264`
 there, with `-` in place of `_`), with the `.yaml` each was generated from by
 edge264's `gen_avc.py`; a comment at the top of each describes the stream.

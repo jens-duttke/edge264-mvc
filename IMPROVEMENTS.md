@@ -141,6 +141,7 @@ Crashes, hangs, wrong output and decode failures found by decoding a large varie
 | Report a width of 1024 to 1055 macroblocks, which the levels allow but the decoder does not support, as `EDGE264MVC_UNSUPPORTED` (`parse_seq_parameter_set`) | the width was clamped to 1023 macroblocks and the stream decoded into wrong pictures |
 | Reject a picture parameter set and slices with the out-of-range `pic_parameter_set_id` 256 (`parse_pic_parameter_set`, `parse_slice_layer_without_partitioning`) | the id was clamped to 255, so a damaged PPS replaced PPS 255 and the slices naming 256 decoded with it |
 | Reject a base-view slice whose reference list modification names an inter-view reference (`modification_of_pic_nums_idc` 4 or 5, H.7.4.3.1.1), and let the out-of-range fix-up search the whole list, including the entries the modification shifted out (`parse_ref_pic_list_modification`) | the decoder inserted the base view of the access unit, which for a base-view slice of a stereo stream is its own picture, so the slice predicted from its own undecoded samples |
+| Add a picture to the DPB once, rather than whenever a slice of it finds it no longer held for output (`parse_slice_layer_without_partitioning`) | when the slices of a picture came again after it had been received and released, as a transport stream retransmitting an access unit gives them, the picture came out a second time, with single-threaded decoding |
 
 ## Spec conformance and cross-ISA correctness
 

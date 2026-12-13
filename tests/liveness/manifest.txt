@@ -219,6 +219,10 @@ rejected_first_slice 3 1 db0527c6ac2d4f25
 # macroblock the first one decoded and ends there; check-stress compares the flags of
 # every multithreaded run with the single-threaded one, which output the picture first.
 duplicate_last_slice 2 0
+# resent_picture: both slices of an IDR picture sent again after it, with
+# max_num_reorder_frames 0 (tests/gen_resent_picture.py). Single-threaded, the copies added
+# the picture, already received and released, to the DPB again, and it came out twice.
+resent_picture 2 0
 # reflist_missing_lref (from edge264's tests, see README.md): a P slice whose reference
 # list modification names a missing long-term picture; it is rejected, and its macroblock
 # concealed from the closest reference (192) rather than black.

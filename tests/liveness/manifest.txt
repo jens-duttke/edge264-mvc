@@ -253,3 +253,8 @@ level_too_low 6 0 5e13b31239faa325
 # dependent view until the stream ended; the trailing 4 bounds the frames one round of
 # receiving delivers (32 before), single-threaded.
 mvc_3d_to_2d 40 0 efc5100a37acd325 4
+# mvc_lost_dependent_idr: three GOPs of a stereo stream whose second dependent IDR picture
+# is lost (tests/gen_mvc_lost_dependent_idr.py). The dependent pictures of that GOP never
+# pair and were held, filling the DPB, so the base view came out of POC order for the rest
+# of the stream; the hash pins the POC order.
+mvc_lost_dependent_idr 39 0 436617187799a225

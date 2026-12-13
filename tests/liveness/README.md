@@ -346,3 +346,14 @@ own output.
   view without a dependent view by the time the next base view starts is now
   output alone at once. 40 frames; the trailing field bounds the frames one
   round of receiving delivers to 4 (32 before), checked single-threaded.
+
+- mvc_lost_dependent_idr.264: an 11x9-macroblock stereo stream at level 1, whose
+  DPB holds 4 frames per view, of three GOPs coded out of display order, with
+  the dependent IDR picture of the second GOP missing, as when a transport stream
+  loses it (tests/gen_mvc_lost_dependent_idr.py). The dependent pictures of that
+  GOP keep counting their POC from the first GOP, so they match no base view and
+  are never output. They were held anyway, counting towards the DPB fullness, so
+  from the middle of the second GOP to the end of the stream the base pictures
+  were bumped too early and came out pairwise swapped. A dependent view whose
+  base view is no longer held by the time a further base view starts is now
+  dropped. 39 frames; the hash pins the POC order.

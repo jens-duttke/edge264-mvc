@@ -3310,6 +3310,23 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 				if (!d)
 					dec->unpaired_frames |= (FrameMask)1 << i;
 			}
+			// reason: likewise a dependent view matching neither of the base views
+			// around it (its IDR picture lost, so it keeps counting its POC from the
+			// previous GOP) never pairs and is never output. Held, it counted towards
+			// the DPB fullness until an output stall, so for the rest of the stream
+			// every base view was bumped too early, out of display order. A base view
+			// leaves the DPB only with its dependent view, so a dependent view whose
+			// base view is no longer held has none.
+			for (FrameMask o = dec->to_get_frames & ~dec->output_frames & dec->non_base_frames; o; o &= o - 1) {
+				int d = mask_ctz(o);
+				if (dec->AuBaseIds[1][d] == 0)
+					continue; // the base view starting now may be its own
+				FrameMask b = dec->to_get_frames & ~dec->non_base_frames;
+				while (b && !same_access_unit(dec, mask_ctz(b), d))
+					b &= b - 1;
+				if (!b)
+					dec->to_get_frames &= ~((FrameMask)1 << d);
+			}
 			dec->lastBaseId = dec->FrameIds[currPic] + 1;
 			dec->lastBasePoc = dec->TopFieldOrderCnt;
 			for (FrameMask d = dec->non_base_frames; d; d &= d - 1) {

@@ -74,6 +74,7 @@
 !tests/gen_level_1b.py
 !tests/gen_level_too_low.py
 !tests/gen_mvc_3d_to_2d.py
+!tests/gen_mvc_lost_dependent_idr.py
 !tests/conformance_check.c
 !tests/conformance
 !tests/conformance/2d

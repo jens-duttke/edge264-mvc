@@ -32,6 +32,8 @@ It runs on **Linux** (x86-64 and ARM64) and **Windows** (x86-64), with runtime d
 
 ## Building
 
+Every [release](https://github.com/jens-duttke/edge264-mvc/releases) carries the library prebuilt for Linux (x86-64 and arm64, glibc 2.39 or later), Windows (x86-64) and macOS (arm64, macOS 14 or later), each with its header and license. The x86-64 builds pick the fastest code path for the CPU at runtime, and all are release builds without assertions.
+
 For native builds:
 
 ```sh

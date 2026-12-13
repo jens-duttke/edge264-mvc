@@ -1,0 +1,258 @@
+name: Release builds
+
+# The library as Oku3D ships it, for every platform it ships on, checked
+# by the test harnesses and attached to the release it was built from:
+# Linux x86-64 and arm64, Windows x86-64 and macOS arm64. Oku3D downloads
+# these rather than compiling the decoder itself, so the switches below
+# are the ones its builds used, and a change here changes what it ships.
+# A published release builds them; a manual run names the tag, for a
+# release published before this workflow existed.
+#
+# All builds compile assertions out (NDEBUG): a damaged stream has to be
+# concealed, never abort the player.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach to'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  # Every object inherits the glibc of the userspace that compiled it, so
+  # the Linux libraries are built in Ubuntu 24.04, the oldest distribution
+  # Oku3D supports, rather than on the runner's own system. Oku3D's Linux
+  # build happens in the same release; raise both together, never this one
+  # first. GLIBC_FLOOR is that release's glibc: no symbol may need more.
+  LINUX_IMAGE: ubuntu:24.04
+  GLIBC_FLOOR: '2.39'
+
+jobs:
+  # A portable baseline (never -march=native) and, on x86-64, the
+  # x86-64-v2/v3 variants the library dispatches to at runtime. arm64 has
+  # no levels to dispatch between: NEON is part of the armv8-a baseline.
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            march: x86-64
+            variants: x86-64-v2,x86-64-v3,logs
+            dispatch: _v2 _v3
+            loader: ld-linux-x86-64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            march: armv8-a
+            variants: logs
+            dispatch: ''
+            loader: ld-linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build, decode the test suites and check the library
+        env:
+          MARCH: ${{ matrix.march }}
+          VARIANTS: ${{ matrix.variants }}
+          DISPATCH: ${{ matrix.dispatch }}
+          LOADER: ${{ matrix.loader }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e MARCH -e VARIANTS -e DISPATCH -e LOADER -e GLIBC_FLOOR \
+            "$LINUX_IMAGE" bash -euo pipefail -c '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends gcc make binutils libc6-dev >/dev/null
+            make -j"$(nproc)" OS=linux CFLAGS="-march=$MARCH" CPPFLAGS=-DNDEBUG VARIANTS="$VARIANTS" BUILDTEST=no \
+              libedge264mvc.so.2 conformance_check liveness_check asan_check api_check
+            ./conformance_check run tests/conformance/manifest.txt tests/conformance
+            EDGE264MVC_THREADS=8 ./conformance_check run tests/conformance/manifest.txt tests/conformance
+            EDGE264MVC_THREADS=8 ./liveness_check run tests/liveness/manifest.txt tests/liveness
+            ./asan_check run tests/asan/manifest.txt tests/asan
+            EDGE264MVC_THREADS=4 ./asan_check run tests/asan/manifest.txt tests/asan
+            ./api_check tests/conformance/mvc/MVCDS-5.264 tests/conformance/2d-synthetic/crop_top_left.264 tests/crop-margin.264 tests/conformance/2d/CABA3_Sony_C.264
+            lib=libedge264mvc.so.2
+            [[ "$(objdump -p $lib | sed -nE "s/^ *SONAME +//p")" == "$lib" ]]
+            # Nothing but the base system, or the player would need
+            # something a machine without a toolchain does not carry.
+            ! objdump -p $lib | sed -nE "s/^ *NEEDED +//p" | grep -vE "^($LOADER|libc|libm|libdl|libpthread|librt|libgcc_s)\.so" || exit 1
+            # No symbol newer than the oldest supported distribution.
+            need="$(objdump -T $lib | grep -oE "GLIBC_[0-9]+(\.[0-9]+)+" | sed s/GLIBC_// | sort -uV | tail -1)"
+            echo "highest glibc symbol: $need (floor $GLIBC_FLOOR)"
+            [[ "$(printf "%s\n%s\n" "$need" "$GLIBC_FLOOR" | sort -V | tail -1)" == "$GLIBC_FLOOR" ]]
+            # Only the API leaves the library.
+            exports="$(nm -D --defined-only $lib | awk "{print \$3}")"
+            ! grep -v "^edge264mvc_" <<<"$exports" || exit 1
+            for symbol in api_version default_settings open close send_nal send_end receive_frame release_frame flush; do
+              grep -qx "edge264mvc_$symbol" <<<"$exports"
+            done
+            # Without the variants the library runs its baseline code on
+            # every CPU: a silent loss of speed rather than a failure.
+            symbols="$(nm --defined-only $lib)"
+            for variant in $DISPATCH; do
+              grep -qE " [A-Za-z0-9_]+$variant\$" <<<"$symbols"
+            done
+            chown -R "$(stat -c %u:%g .)" .
+          '
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          name="libedge264mvc-$TAG-linux-${{ matrix.arch }}"
+          mkdir -p "$name/lib" "$name/include"
+          cp libedge264mvc.so.2 "$name/lib/"
+          cp edge264mvc.h "$name/include/"
+          cp LICENSE_BSD.txt "$name/"
+          tar -cJf "$name.tar.xz" "$name"
+          sha256sum "$name.tar.xz" | tee "$name.tar.xz.sha256"
+          gh release upload "$TAG" "$name.tar.xz" "$name.tar.xz.sha256" --clobber
+
+  # Cross-compiled with Ubuntu 24.04's MinGW-w64, as Oku3D's Windows build
+  # did, with the runtime linked statically, the portable x86-64 baseline
+  # and the x86-64-v2/v3 variants. The harnesses are built against the DLL
+  # and run on Windows in the next job, so the file attached is the one
+  # that decoded the test suites.
+  windows-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Cross-compile and check the DLL
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$LINUX_IMAGE" bash -euo pipefail -c '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 make >/dev/null
+            make -j"$(nproc)" OS=windows CC=x86_64-w64-mingw32-gcc CFLAGS=-march=x86-64 CPPFLAGS=-DNDEBUG \
+              VARIANTS=x86-64-v2,x86-64-v3,logs BUILDTEST=no \
+              edge264mvc.2.dll conformance_check.exe liveness_check.exe asan_check.exe api_check.exe
+            dll=edge264mvc.2.dll
+            # Only Windows system DLLs: a MinGW runtime DLL among the
+            # imports would mean the static runtime linking regressed, and
+            # the DLL would not load on a user machine.
+            ! x86_64-w64-mingw32-objdump -p $dll | sed -nE "s/^\s*DLL Name: //p" | grep -viE "^(KERNEL32|msvcrt|ntdll|USER32|ADVAPI32|api-ms-.*)\.dll$" || exit 1
+            exports="$(x86_64-w64-mingw32-objdump -p $dll | sed -nE "/\[Ordinal\/Name Pointer\] Table/,/^$/s/^\s*\[ *[0-9]+\] +//p")"
+            ! grep -v "^edge264mvc_" <<<"$exports" || exit 1
+            for symbol in api_version default_settings open close send_nal send_end receive_frame release_frame flush; do
+              grep -qx "edge264mvc_$symbol" <<<"$exports"
+            done
+            symbols="$(x86_64-w64-mingw32-nm --defined-only $dll)"
+            for variant in _v2 _v3; do
+              grep -qE " [A-Za-z0-9_]+$variant\$" <<<"$symbols"
+            done
+            chown -R "$(stat -c %u:%g .)" .
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            edge264mvc.2.dll
+            libedge264mvc.dll.a
+            conformance_check.exe
+            liveness_check.exe
+            asan_check.exe
+            api_check.exe
+          if-no-files-found: error
+
+  # Without fork() the harnesses decode in-process, so the job's time limit
+  # is the guard against a hang.
+  windows:
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x86_64
+      - name: Decode the conformance, liveness and robustness suites
+        run: |
+          set -e
+          ./conformance_check.exe run tests/conformance/manifest.txt tests/conformance
+          EDGE264MVC_THREADS=8 ./conformance_check.exe run tests/conformance/manifest.txt tests/conformance
+          EDGE264MVC_THREADS=8 ./liveness_check.exe run tests/liveness/manifest.txt tests/liveness
+          ./asan_check.exe run tests/asan/manifest.txt tests/asan
+          EDGE264MVC_THREADS=4 ./asan_check.exe run tests/asan/manifest.txt tests/asan
+          ./api_check.exe tests/conformance/mvc/MVCDS-5.264 tests/conformance/2d-synthetic/crop_top_left.264 tests/crop-margin.264 tests/conformance/2d/CABA3_Sony_C.264
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          name="libedge264mvc-$TAG-windows-x86_64"
+          mkdir -p "$name/bin" "$name/lib" "$name/include"
+          cp edge264mvc.2.dll "$name/bin/"
+          cp libedge264mvc.dll.a "$name/lib/"
+          cp edge264mvc.h "$name/include/"
+          cp LICENSE_BSD.txt "$name/"
+          7z a -tzip -bso0 "$name.zip" "$name"
+          sha256sum "$name.zip" | tee "$name.zip.sha256"
+          gh release upload "$TAG" "$name.zip" "$name.zip.sha256" --clobber
+
+  # Apple Silicon, macOS 14 as the oldest system, the armv8-a baseline
+  # with NEON.
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build
+        run: |
+          make -j3 CFLAGS="-march=armv8-a" CPPFLAGS=-DNDEBUG VARIANTS=logs BUILDTEST=no \
+            libedge264mvc.2.dylib conformance_check liveness_check asan_check api_check
+      - name: Decode the conformance, liveness and robustness suites
+        run: |
+          ./conformance_check run tests/conformance/manifest.txt tests/conformance
+          EDGE264MVC_THREADS=8 ./conformance_check run tests/conformance/manifest.txt tests/conformance
+          EDGE264MVC_THREADS=8 ./liveness_check run tests/liveness/manifest.txt tests/liveness
+          ./asan_check run tests/asan/manifest.txt tests/asan
+          EDGE264MVC_THREADS=4 ./asan_check run tests/asan/manifest.txt tests/asan
+          ./api_check tests/conformance/mvc/MVCDS-5.264 tests/conformance/2d-synthetic/crop_top_left.264 tests/crop-margin.264 tests/conformance/2d/CABA3_Sony_C.264
+      - name: Check what the library is
+        run: |
+          set -e
+          lib=libedge264mvc.2.dylib
+          [[ "$(lipo -archs $lib)" == arm64 ]]
+          [[ "$(otool -D $lib | tail -1)" == "@rpath/$lib" ]]
+          # Nothing but the system library, or the player's bundle would
+          # need something no Mac carries.
+          ! otool -L $lib | tail -n +2 | grep -v -e "@rpath/$lib" -e /usr/lib/libSystem || exit 1
+          minos="$(otool -l $lib | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
+          [[ "$minos" == 14.0 ]]
+          # Only the API leaves the library.
+          ! nm -gU $lib | awk '{print $3}' | grep -v '^_edge264mvc_' || exit 1
+          for symbol in api_version default_settings open close send_nal send_end receive_frame release_frame flush; do
+            nm -gU $lib | grep -q " _edge264mvc_$symbol\$"
+          done
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          name="libedge264mvc-$TAG-macos-arm64"
+          mkdir -p "$name/lib" "$name/include"
+          cp libedge264mvc.2.dylib "$name/lib/"
+          cp edge264mvc.h "$name/include/"
+          cp LICENSE_BSD.txt "$name/"
+          tar -cJf "$name.tar.xz" "$name"
+          shasum -a 256 "$name.tar.xz" | tee "$name.tar.xz.sha256"
+          gh release upload "$TAG" "$name.tar.xz" "$name.tar.xz.sha256" --clobber

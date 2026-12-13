@@ -3071,16 +3071,23 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 	int gap = dec->FrameNum - dec->PrevRefFrameNum[non_base_view];
 	if (__builtin_expect(gap > 1, 0) && !dec->IdrPicFlag) {
 		// The frames inferred for the gap get the content of the latest short-term
-		// reference of this view, as in FFmpeg (mid-grey without one, as
-		// conceal_frame uses). They have no content of their own, so a damaged stream predicting
-		// from one otherwise read whatever the reused slot held, which depended on
-		// thread timing. Find it before the sliding window below may dereference it.
+		// reference of this view, as in FFmpeg (without one, see below). They have
+		// no content of their own, so a damaged stream predicting from one
+		// otherwise read whatever the reused slot held, which depended on thread
+		// timing. Find it before the sliding window below may dereference it.
 		int prev = -1;
 		for (FrameMask r = same_views & dec->prev_short_term_frames; r; r &= r - 1) {
 			int i = mask_ctz(r);
 			if (dec->samples_buffers[i] && (prev < 0 || dec->FrameIds[i] > dec->FrameIds[prev]))
 				prev = i;
 		}
+		// reason: a dependent view left without a reference of its own (an MMCO 5
+		// of its base view cleared them, or the pictures holding them were lost)
+		// takes the base view it predicts from between views, as conceal_frame
+		// does, rather than mid-grey, which the pictures predicted from the gap
+		// carried on. Mid-grey is left for the base view.
+		if (prev < 0 && non_base_view && dec->basePic >= 0 && dec->samples_buffers[dec->basePic])
+			prev = dec->basePic;
 		// make enough non-reference slots by dereferencing short-term and non-existing frames
 		int sref_slots = sps->max_num_ref_frames - mask_popcount(same_views & dec->prev_long_term_frames & ~dec->prev_short_term_frames);
 		// A frame_num gap needs a short-term slot to hold the inferred

@@ -128,7 +128,11 @@ decoder reproduces that hash. Run it from the repo root:
   per view (H.7.4.3.3), the dependent views after it still predicted from the
   references from before the reset. A base view with MMCO5 now takes the dependent view
   of its access unit along: its references are cleared and its POC reset as well. The
-  hashes are the decoder's output (no reference decoder handles the absent view alike).
+  dependent view of the sixth access unit has a `frame_num` gap and no reference of its
+  own left, so the frame inferred for the gap was mid-grey, which it and the next one
+  copied; it now takes the base view, the inter-view reference, as `conceal_frame`
+  does, so they come out with the luma of the base view. The hashes are the decoder's
+  output (no reference decoder handles the absent view alike).
 - **mvc_mmco5_pairing** (3 frames) - **path coverage** for MMCO5
   (`memory_management_control_operation == 5`, the reference-marking reset) in the MVC
   path. The third access unit issues an MMCO5 in *both* views; the fixture confirms the

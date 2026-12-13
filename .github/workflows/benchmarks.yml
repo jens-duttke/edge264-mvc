@@ -82,4 +82,7 @@ jobs:
           git rm -q --ignore-unmatch README-benchmark.svg
           git add -f README-benchmark-1T.svg README-benchmark-MT.svg
           git commit -m "[Benchmarks] Update figure"
+          # main may have moved on during the benchmark run; the figure
+          # files are written by this job alone, so the rebase is clean.
+          git pull -q --rebase origin main
           git push

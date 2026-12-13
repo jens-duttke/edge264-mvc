@@ -76,6 +76,7 @@
 !tests/gen_mvc_3d_to_2d.py
 !tests/gen_mvc_lost_dependent_idr.py
 !tests/gen_resent_picture.py
+!tests/gen_pps_before_sps.py
 !tests/conformance_check.c
 !tests/conformance
 !tests/conformance/2d

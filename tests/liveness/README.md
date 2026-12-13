@@ -285,6 +285,14 @@ multithreaded (`EDGE264MVC_THREADS=8` and `-1`), where these deadlocks surface.
   the copies added it to the DPB again: it came out twice. A picture now enters
   the DPB once. 2 frames, no rejected NAL.
 
+- pps_before_sps.264: the pictures of duplicate_last_slice, an IDR picture and a
+  P picture of two slices each, with the PPS sent before the SPS
+  (tests/gen_pps_before_sps.py). A PPS refers to its SPS only once a slice
+  activates it (7.4.1.2.1), so the order is allowed, but the first SPS, which
+  changes the frame format, cleared the decoder with every stored PPS: all four
+  slices were rejected and nothing came out. A change of the frame format now
+  keeps the PPSs. 2 frames, no rejected NAL.
+
 Several of the fixtures below come from edge264's tests (`tests/<name>.264`
 there, with `-` in place of `_`), with the `.yaml` each was generated from by
 edge264's `gen_avc.py`; a comment at the top of each describes the stream.

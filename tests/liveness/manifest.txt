@@ -223,6 +223,9 @@ duplicate_last_slice 2 0
 # max_num_reorder_frames 0 (tests/gen_resent_picture.py). Single-threaded, the copies added
 # the picture, already received and released, to the DPB again, and it came out twice.
 resent_picture 2 0
+# pps_before_sps: the PPS of a stream sent before its SPS (tests/gen_pps_before_sps.py),
+# which 7.4.1.2.1 allows. The first SPS cleared it, so every slice was rejected.
+pps_before_sps 2 0
 # reflist_missing_lref (from edge264's tests, see README.md): a P slice whose reference
 # list modification names a missing long-term picture; it is rejected, and its macroblock
 # concealed from the closest reference (192) rather than black.

@@ -2958,6 +2958,11 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		dec->delta_pic_order_cnt_bottom = delta_pic_order_cnt_bottom;
 		// unset_currPic must happen before prevPicOrderCnt to get an up-to-date value
 		dec->FrameNum = derive_FrameNum(dec, frame_num, FrameNumMask, non_base_view, t->field_pic_flag);
+		// A dependent view starting mid-GOP has no previous POC to count
+		// wraps from. Use the base view's POC if its low bits match.
+		if (non_base_view && !dec->IdrPicFlag && dec->PrevRefFrameNum[1] < 0 && dec->lastBaseId &&
+			pic_order_cnt_lsb == ((unsigned)dec->lastBasePoc << shift >> shift))
+			dec->prevPicOrderCnt[1] = dec->lastBasePoc;
 		// an IDR picture counts from prevPicOrderCntMsb = prevPicOrderCntLsb = 0 (8.2.1.1)
 		int prevPicOrderCnt = dec->IdrPicFlag ? 0 : dec->prevPicOrderCnt[non_base_view];
 		// the lsb difference, taken in (-MaxPicOrderCntLsb/2, MaxPicOrderCntLsb/2]:

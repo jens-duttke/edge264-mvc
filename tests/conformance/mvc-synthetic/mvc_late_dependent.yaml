@@ -114,7 +114,7 @@
   slice_type: 0
   pic_parameter_set_id: 0
   frame_num: {bits: 4, absolute: 1}
-  pic_order_cnt: {type: 0, bits: 4, absolute: 1}
+  pic_order_cnt: {type: 0, bits: 4, absolute: 6}
   num_ref_idx_active: {override_flag: 0, l0: 1}
   slice_qp_delta: 0
   macroblocks_cavlc:
@@ -125,6 +125,8 @@
     coded_block_pattern: 0
 
 # --- AU 2: base P + dependent B (stereo begins) ---
+# With a 4-bit POC, counting from zero gives the first dependent picture
+# a POC of -6. Its base view reached 10 via 6.
 - nal_ref_idc: 2
   nal_unit_type: 14
   non_idr_flag: 1
@@ -140,7 +142,7 @@
   slice_type: 0
   pic_parameter_set_id: 0
   frame_num: {bits: 4, absolute: 2}
-  pic_order_cnt: {type: 0, bits: 4, absolute: 2}
+  pic_order_cnt: {type: 0, bits: 4, absolute: 10}
   num_ref_idx_active: {override_flag: 0, l0: 1}
   slice_qp_delta: 0
   macroblocks_cavlc:
@@ -162,7 +164,7 @@
   slice_type: 1
   pic_parameter_set_id: 1
   frame_num: {bits: 4, absolute: 2}
-  pic_order_cnt: {type: 0, bits: 4, absolute: 2}
+  pic_order_cnt: {type: 0, bits: 4, absolute: 10}
   direct_spatial_mv_pred_flag: 0
   num_ref_idx_active: {override_flag: 1, l0: 2, l1: 2}
   slice_qp_delta: 0
@@ -189,7 +191,7 @@
   slice_type: 0
   pic_parameter_set_id: 0
   frame_num: {bits: 4, absolute: 3}
-  pic_order_cnt: {type: 0, bits: 4, absolute: 3}
+  pic_order_cnt: {type: 0, bits: 4, absolute: 12}
   num_ref_idx_active: {override_flag: 0, l0: 1}
   slice_qp_delta: 0
   macroblocks_cavlc:
@@ -211,7 +213,7 @@
   slice_type: 1
   pic_parameter_set_id: 1
   frame_num: {bits: 4, absolute: 3}
-  pic_order_cnt: {type: 0, bits: 4, absolute: 3}
+  pic_order_cnt: {type: 0, bits: 4, absolute: 12}
   direct_spatial_mv_pred_flag: 0
   num_ref_idx_active: {override_flag: 1, l0: 2, l1: 2}
   slice_qp_delta: 0

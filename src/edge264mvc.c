@@ -92,21 +92,6 @@
 
 #include "edge264mvc_headers.c"
 
-// C11 aligned_alloc is absent from MinGW's msvcrt-based CRT, and memory from
-// the CRT's _aligned_malloc must be released with _aligned_free - plain
-// free() on such pointers corrupts the heap. Route the two aligned
-// allocations and their matching frees through this pair.
-#ifdef _WIN32
-	#include <malloc.h>
-	#define aligned_malloc(alignment, size) _aligned_malloc(size, alignment)
-	#define aligned_free _aligned_free
-#else
-	#define aligned_malloc aligned_alloc
-	#define aligned_free free
-#endif
-
-
-
 static void internal_alloc(void **samples, unsigned samples_size, void **mbs, unsigned mbs_size, void *alloc_arg) {
 	size_t size = (size_t)samples_size + mbs_size;
 	#if defined(__linux__) && defined(MADV_HUGEPAGE)
@@ -386,6 +371,8 @@ static void free_decoder(Edge264MvcDecoder **pdec) {
 		for (int i = 0; i < 256; i++)
 			free(dec->pps_slice_group_ids[i]);
 		for (int i = 0; i < MAX_THREADS + 1; i++) {
+			if (dec->mb_window_allocs[i])
+				aligned_free(dec->mb_window_allocs[i]);
 			free(dec->mbc_ring_allocs[i]);
 			free(dec->spec_rows_allocs[i]);
 		}

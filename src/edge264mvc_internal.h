@@ -102,6 +102,19 @@
 
 #include "../edge264mvc.h"
 
+// C11 aligned_alloc is absent from MinGW's msvcrt-based CRT, and memory from
+// the CRT's _aligned_malloc must be released with _aligned_free - plain
+// free() on such pointers corrupts the heap. Route the aligned
+// allocations and their matching frees through this pair.
+#ifdef _WIN32
+	#include <malloc.h>
+	#define aligned_malloc(alignment, size) _aligned_malloc(size, alignment)
+	#define aligned_free _aligned_free
+#else
+	#define aligned_malloc aligned_alloc
+	#define aligned_free free
+#endif
+
 // Internal decoder types, formerly the public API of edge264
 typedef void (*Edge264MvcUnrefCb)(int ret, void *unref_arg);
 typedef void (*Edge264MvcAllocCb)(void **samples, unsigned samples_size, void **mbs, unsigned mbs_size, void *alloc_arg);
@@ -225,23 +238,28 @@ static const Edge264MvcMbFlags flags_twice = {
 	.coded_block_flags_16x16 = {1, 1, 1},
 };
 /**
- * The macroblock array of each frame keeps only the values read after the
- * macroblock is parsed: by its neighbours, by deblocking (which may run long
- * after, from another slice), by colocated motion prediction in other frames,
- * and by error concealment. Its 192 bytes fill exactly 3 cache lines (the
- * array is 64-byte aligned): flags and references, then the motion vectors of
- * each list. The frames are written and read back while many others are
- * decoded at once, so every byte here costs memory bandwidth.
+ * The values of a macroblock read after it is parsed: by its neighbours, by
+ * deblocking (a row later, or long after from another slice), and by error
+ * concealment. Its 192 bytes fill exactly 3 cache lines: flags and references,
+ * then the motion vectors of each list.
+ *
+ * Multithreaded decoding is bound by memory bandwidth, and an array of these
+ * per frame, written then evicted for every picture, was a fifth of all the
+ * traffic. So the slices of most streams keep only the last rows of them, in a
+ * window that stays in the L2 cache (see mb_window), and leave in the frame a
+ * compact Edge264MvcColMb per macroblock for the pictures predicting from it.
+ * The array of the frame then only gets the macroblocks on both sides of a
+ * slice boundary, and is used whole where macroblocks are read much later or
+ * out of order (see worker_loop).
  */
 typedef struct {
-	int8_t error_probability; // 0..100, must be first for outside API
-	int8_t recovery_bits; // bit 0 is flipped for each new frame, bit 1 signals error
+	int8_t error_probability; // 0..100
+	int8_t unused;
 	int8_t mbIsInterFlag;
 	int8_t filter_edges; // bits 0-1 enable deblocking of A/B edges, bit 2 signals that deblocking is pending
 	union { uint8_t QP[4]; i8x4 QP_s; }; // [iYCbCr], then FilterOffsetA / 2 and FilterOffsetB / 2 in 4 bits each
 	union { uint32_t bits[2]; uint64_t bits_l; }; // {cbp/ref_idx_nz, cbf_Y/Cb/Cr 8x8}
 	union { int8_t nC_Y[16]; i8x16 nC_Y_v; }; // copy of the luma nC for deblocking
-	// fields used by mbCol thus kept together for slice prefetching (do not reorder!)
 	Edge264MvcMbFlags f;
 	union { int8_t refIdx[8]; int32_t refIdx_s[2]; int64_t refIdx_l; }; // [LX][i8x8]
 	union { int8_t refPic[8]; int32_t refPic_s[2]; int64_t refPic_l; }; // [LX][i8x8]
@@ -256,6 +274,23 @@ static Edge264MvcMacroblock unavail_mb = {
 	.refPic = {-1, -1, -1, -1, -1, -1, -1, -1}, // like an intra macroblock, so no slot is taken for its reference
 	.bits[0] = 0xac, // cbp
 };
+
+/**
+ * What direct prediction reads of a colocated macroblock (8.4.1.2.1) when
+ * direct_8x8_inference_flag is 1 in a progressive stream: the motion vector of
+ * the corner block of each 8x8 block and its reference, from list 0 or from
+ * list 1 if it does not use list 0. Two of them fit in a cache line.
+ */
+typedef struct {
+	union { int16_t mvs[8]; int32_t mvs_s[4]; i16x8 mvs_v; };
+	union { int8_t refIdx[4]; int32_t refIdx_s; }; // -1 for an intra macroblock
+	union { int8_t refPic[4]; int32_t refPic_s; };
+	uint32_t inter_eqs_s; // see Edge264MvcMbFlags
+	uint32_t unused;
+} Edge264MvcColMb;
+_Static_assert(sizeof(Edge264MvcColMb) == 32, "Edge264MvcColMb should fill half a cache line");
+static const Edge264MvcColMb unavail_col = {.refIdx_s = -1, .refPic_s = -1}; // as unavail_mb
+#define MB_WINDOW_ROWS 3 // rows of the window of macroblocks, see mb_window
 
 /**
  * Values only read while parsing the macroblocks right of and below them in
@@ -485,6 +520,11 @@ typedef struct {
 	void *unref_arg; // copy from decode_NAL
 	Edge264MvcMacroblock *mb_buffer;
 	Edge264MvcMacroblock *mbCol_buffer;
+	int8_t *claims; // recovery bits of each macroblock of the picture, at the same offsets as mb_buffer
+	Edge264MvcColMb *col_buffer; // where to store the Edge264MvcColMb of the picture, or NULL if no picture will read them
+	const Edge264MvcColMb *colSrc_buffer; // those of the colocated picture, or NULL to read mbCol_buffer
+	int8_t colSrc_step; // 1, or 0 when colSrc_buffer is a single one for all macroblocks
+	int8_t compact_col; // 0..1, the picture leaves an Edge264MvcColMb per macroblock rather than its macroblock array
 	uint8_t *samples_buffers[MAX_FRAMES];
 	union { uint16_t samples_clip[3][8]; i16x8 samples_clip_v[3]; }; // [iYCbCr], maximum sample value
 	union { int8_t RefPicList[2][32]; int64_t RefPicList_l[8]; i8x16 RefPicList_v[4]; };
@@ -523,6 +563,9 @@ typedef struct Edge264MvcContext {
 	const Edge264MvcMacroblock * _mbC; // backup storage for macro mbC
 	const Edge264MvcMacroblock * _mbD; // backup storage for macro mbD
 	const Edge264MvcMacroblock *mbCol;
+	int32_t mb_offset; // offset of mb from t.mb_buffer in the array of the frame, for claims and col_buffer
+	int32_t mb_window_row; // row of mb in the window of macroblocks, or -1 when mb is in the array of the frame
+	Edge264MvcMacroblock *mb_base; // t.mb_buffer, or where it would be for the rows in the window
 	Edge264MvcMacroblock mbCol_cross __attribute__((aligned(64))); // colocated values gathered from another picture structure (see colocated_cross)
 
 	// MBAFF frames (see parse_slice_data_mbaff): the macroblock is decoded in
@@ -662,18 +705,22 @@ struct Edge264MvcDecoder {
 	int32_t plane_size_C;
 	int32_t prevFrameId;
 	int32_t next_dispnum; // monotonic display-order counter, assigned to each frame when it is bumped for output
-	FrameMask frame_flip_bits; // bitfield storing target values of bit 0 in mb->recovery_bits for each frame
+	FrameMask frame_flip_bits; // bitfield storing target values of bit 0 in claims for each frame
 	Edge264MvcAllocCb alloc_cb;
 	Edge264MvcFreeCb free_cb;
 	void *alloc_arg;
 	void *(*worker_loop)(void *);
 	uint8_t *samples_buffers[MAX_FRAMES];
 	Edge264MvcMacroblock *mb_buffers[MAX_FRAMES];
+	Edge264MvcColMb *col_buffers[MAX_FRAMES]; // in the allocation of mb_buffers, like claims
+	int8_t *claims[MAX_FRAMES]; // recovery bits of each macroblock: bit 0 is flipped for each new frame, bit 1 signals error
 	uint8_t *fmo_maps[MAX_FRAMES]; // the macroblock to slice group map of each picture with FMO
 	int32_t fmo_map_sizes[MAX_FRAMES];
 	int32_t fmo_map_ids[MAX_FRAMES]; // FrameId the map was derived for
 	uint8_t *pps_slice_group_ids[256]; // slice_group_id of the PPSs of map type 6
 	FrameMask stale_frames; // frames of a previous frame format held by the caller, freed when released
+	void *mb_window_allocs[MAX_THREADS + 1]; // per worker (thread_id + 1), see mb_window
+	int32_t mb_window_widths[MAX_THREADS + 1];
 	void *mbc_ring_allocs[MAX_THREADS + 1]; // per worker (thread_id + 1), see Edge264MvcMbCache
 	int32_t mbc_ring_sizes[MAX_THREADS + 1];
 	uint8_t *spec_rows_allocs[MAX_THREADS + 1]; // per worker, see spec_rows
@@ -750,6 +797,8 @@ struct Edge264MvcDecoder {
 	FrameMask prev_short_term_frames; // state of short_term_frames for both views before current frame
 	FrameMask prev_long_term_frames; // state of long_term_frames for both views before current frame
 	FrameMask field_frames; // slots holding field pictures rather than a frame (interlaced)
+	FrameMask compact_frames; // slots whose colocated macroblocks are in col_buffers rather than in mb_buffers
+	FrameMask stored_col_frames; // of these, the slots whose col_buffers were filled
 	FrameMask started_fields; // field pictures (see FIELD_ID) of which a slice was parsed
 	FrameMask short_term_fields[2], long_term_fields[2]; // marking of the fields of the slots [bottom_field_flag] when interlaced, short_term_frames and long_term_frames holding the slots of which either field is marked
 	FrameMask prev_short_term_fields[2], prev_long_term_fields[2];

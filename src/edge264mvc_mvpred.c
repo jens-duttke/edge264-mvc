@@ -293,6 +293,34 @@ static inline void decode_inter_16x8_bottom(Edge264MvcContext *ctx, i16x8 mvd, i
 
 
 /**
+ * Stores what direct prediction may read of the current macroblock from
+ * another picture (see Edge264MvcColMb).
+ */
+static always_inline void store_colocated(Edge264MvcContext *ctx) {
+	static const i32x4 lane1 = {0, -1, 0, 0}, lane23 = {0, 0, -1, -1}, lane3 = {0, 0, 0, -1};
+	Edge264MvcColMb *col = ctx->t.col_buffer + ctx->mb_offset;
+	i16x8 mvs = ifelse_mask(lane23, ifelse_mask(lane3, mb->mvs_v[3], mb->mvs_v[2]), ifelse_mask(lane1, mb->mvs_v[1], mb->mvs_v[0]));
+	i8x16 refIdx = (i32x4){mb->refIdx_s[0]};
+	i8x16 refPic = (i32x4){mb->refPic_s[0]};
+	// (P macroblocks leave their list 1 unwritten, but use list 0 everywhere)
+	if (ctx->t.slice_type == 1) {
+		static const i8x16 shuf = {0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
+		i16x8 mvs1 = ifelse_mask(lane23, ifelse_mask(lane3, mb->mvs_v[7], mb->mvs_v[6]), ifelse_mask(lane1, mb->mvs_v[5], mb->mvs_v[4]));
+		i8x16 l1 = refIdx < 0;
+		mvs = ifelse_mask(shuffle(l1, shuf), mvs1, mvs);
+		refIdx = ifelse_mask(l1, (i32x4){mb->refIdx_s[1]}, refIdx);
+		refPic = ifelse_mask(l1, (i32x4){mb->refPic_s[1]}, refPic);
+	}
+	col->mvs_v = mvs;
+	col->refIdx_s = ((i32x4)refIdx)[0];
+	col->refPic_s = ((i32x4)refPic)[0];
+	col->inter_eqs_s = mb->f.inter_eqs_s;
+}
+static always_inline const Edge264MvcColMb *colocated_mb(Edge264MvcContext *ctx) {
+	return ctx->t.colSrc_buffer + ctx->mb_offset * ctx->t.colSrc_step;
+}
+
+/**
  * Initialise the reference indices and motion vectors of an entire macroblock
  * with direct prediction (8.4.1.2).
  */
@@ -340,19 +368,30 @@ static always_inline void decode_direct_spatial_mv_pred(Edge264MvcContext *ctx, 
 		i16x8 colZeroMask0 = {}, colZeroMask1 = {}, colZeroMask2 = {}, colZeroMask3 = {};
 		unsigned colZeroFlags = 0;
 		if (ctx->t.col_short_term) {
-			const Edge264MvcMacroblock *mbCol = ctx->mbCol;
-			i8x16 refColL0 = (i32x4){mbCol->refIdx_s[0]};
-			i8x16 offsets = refColL0 & 32;
-			i16x8 mvCol0 = *(i16x8*)(mbCol->mvs + offsets[0]);
-			i16x8 mvCol1 = *(i16x8*)(mbCol->mvs + offsets[1] + 8);
-			i16x8 mvCol2 = *(i16x8*)(mbCol->mvs + offsets[2] + 16);
-			i16x8 mvCol3 = *(i16x8*)(mbCol->mvs + offsets[3] + 24);
-			i8x16 refCol = ifelse_msb(refColL0, (i32x4){mbCol->refIdx_s[1]}, refColL0);
-			if (ctx->t.direct_8x8_inference_flag) {
-				mvCol0 = broadcast32(mvCol0, 0);
-				mvCol1 = broadcast32(mvCol1, 1);
-				mvCol2 = broadcast32(mvCol2, 2);
-				mvCol3 = broadcast32(mvCol3, 3);
+			i16x8 mvCol0, mvCol1, mvCol2, mvCol3;
+			i8x16 refCol;
+			if (__builtin_expect(ctx->t.colSrc_buffer != NULL, 1)) {
+				const Edge264MvcColMb *col = colocated_mb(ctx);
+				mvCol0 = broadcast32(col->mvs_v, 0);
+				mvCol1 = broadcast32(col->mvs_v, 1);
+				mvCol2 = broadcast32(col->mvs_v, 2);
+				mvCol3 = broadcast32(col->mvs_v, 3);
+				refCol = (i32x4){col->refIdx_s};
+			} else {
+				const Edge264MvcMacroblock *mbCol = ctx->mbCol;
+				i8x16 refColL0 = (i32x4){mbCol->refIdx_s[0]};
+				i8x16 offsets = refColL0 & 32;
+				mvCol0 = *(i16x8*)(mbCol->mvs + offsets[0]);
+				mvCol1 = *(i16x8*)(mbCol->mvs + offsets[1] + 8);
+				mvCol2 = *(i16x8*)(mbCol->mvs + offsets[2] + 16);
+				mvCol3 = *(i16x8*)(mbCol->mvs + offsets[3] + 24);
+				refCol = ifelse_msb(refColL0, (i32x4){mbCol->refIdx_s[1]}, refColL0);
+				if (ctx->t.direct_8x8_inference_flag) {
+					mvCol0 = broadcast32(mvCol0, 0);
+					mvCol1 = broadcast32(mvCol1, 1);
+					mvCol2 = broadcast32(mvCol2, 2);
+					mvCol3 = broadcast32(mvCol3, 3);
+				}
 			}
 			
 			// initialize colZeroFlags and masks for motion vectors
@@ -500,16 +539,28 @@ static noinline void colocated_cross(Edge264MvcContext *ctx) {
 static always_inline void decode_direct_temporal_mv_pred(Edge264MvcContext *ctx, unsigned direct_flags)
 {
 	// load refPicCol and mvCol
-	const Edge264MvcMacroblock *mbCol = ctx->mbCol;
-	i8x16 refPicColL0 = (i32x4){mbCol->refPic_s[0]};
-	i8x16 offsets = (refPicColL0 < 0) & 32; // slots reach 63, so test the sign rather than bit 5
-	i16x8 mvCol0 = *(i16x8*)(mbCol->mvs + offsets[0]);
-	i16x8 mvCol1 = *(i16x8*)(mbCol->mvs + offsets[1] + 8);
-	i16x8 mvCol2 = *(i16x8*)(mbCol->mvs + offsets[2] + 16);
-	i16x8 mvCol3 = *(i16x8*)(mbCol->mvs + offsets[3] + 24);
-	i8x16 refPicCol = ifelse_msb(refPicColL0, (i32x4){mbCol->refPic_s[1]}, refPicColL0);
-	unsigned inter_eqs = little_endian32(mbCol->f.inter_eqs_s);
-	if (ctx->t.direct_8x8_inference_flag) {
+	i16x8 mvCol0, mvCol1, mvCol2, mvCol3;
+	i8x16 refPicCol;
+	unsigned inter_eqs;
+	int corners = ctx->t.direct_8x8_inference_flag;
+	if (__builtin_expect(ctx->t.colSrc_buffer != NULL, 1)) {
+		const Edge264MvcColMb *col = colocated_mb(ctx);
+		mvCol0 = mvCol1 = mvCol2 = mvCol3 = col->mvs_v;
+		refPicCol = (i32x4){col->refPic_s};
+		inter_eqs = little_endian32(col->inter_eqs_s);
+		corners = 1;
+	} else {
+		const Edge264MvcMacroblock *mbCol = ctx->mbCol;
+		i8x16 refPicColL0 = (i32x4){mbCol->refPic_s[0]};
+		i8x16 offsets = (refPicColL0 < 0) & 32; // slots reach 63, so test the sign rather than bit 5
+		mvCol0 = *(i16x8*)(mbCol->mvs + offsets[0]);
+		mvCol1 = *(i16x8*)(mbCol->mvs + offsets[1] + 8);
+		mvCol2 = *(i16x8*)(mbCol->mvs + offsets[2] + 16);
+		mvCol3 = *(i16x8*)(mbCol->mvs + offsets[3] + 24);
+		refPicCol = ifelse_msb(refPicColL0, (i32x4){mbCol->refPic_s[1]}, refPicColL0);
+		inter_eqs = little_endian32(mbCol->f.inter_eqs_s);
+	}
+	if (corners) {
 		mvCol0 = broadcast32(mvCol0, 0);
 		mvCol1 = broadcast32(mvCol1, 1);
 		mvCol2 = broadcast32(mvCol2, 2);

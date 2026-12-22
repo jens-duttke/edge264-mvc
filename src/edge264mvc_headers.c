@@ -323,12 +323,29 @@ static void flush_frames(Edge264MvcDecoder *dec) {
 // which flips the bit, finds none of them claimed (see parse_slice_data).
 static void settle_recovery_bits(Edge264MvcDecoder *dec, int id) {
 	int8_t flip = dec->frame_flip_bits >> id & 1;
-	Edge264MvcMacroblock *m = dec->mb_buffers[id];
-	int width = dec->sps.pic_width_in_mbs;
-	for (int row = 0; row < dec->sps.pic_height_in_mbs * (width + 1); row += width + 1) {
-		for (int x = row; x < row + width; x++)
-			m[x].recovery_bits = (m[x].recovery_bits & ~1) | flip;
-	}
+	int8_t *claims = dec->claims[id];
+	int mbs = (dec->sps.pic_width_in_mbs + 1) * dec->sps.pic_height_in_mbs - 1;
+	for (int i = 0; i < mbs; i++)
+		claims[i] = (claims[i] & ~1) | flip;
+}
+
+// Decides whether the picture starting in a slot leaves an Edge264MvcColMb per
+// macroblock for direct prediction (if stored), rather than its macroblock array.
+// The subset SPS counts from its reception, as the dependent view activating it
+// (see activate_stored_ssps) may take the base view before it as colocated.
+static void mark_compact_frame(Edge264MvcDecoder *dec, int id, int stored) {
+	int compact = !dec->interlaced && dec->sps.direct_8x8_inference_flag &&
+		(dec->ssps.BitDepth_Y == 0 || dec->ssps.direct_8x8_inference_flag) &&
+		(dec->stored_ssps.BitDepth_Y == 0 || dec->stored_ssps.direct_8x8_inference_flag);
+	FrameMask b = (FrameMask)1 << id;
+	dec->compact_frames = compact ? dec->compact_frames | b : dec->compact_frames & ~b;
+	dec->stored_col_frames = compact && stored ? dec->stored_col_frames | b : dec->stored_col_frames & ~b;
+}
+
+// Makes the colocated macroblocks of a slot intra, over a range of offsets.
+static void clear_colocated(Edge264MvcDecoder *dec, int id, int from, int to) {
+	for (int i = from; i < to; i++)
+		dec->col_buffers[id][i] = unavail_col;
 }
 
 // Fills bytes of samples at the given bit depth with mid-grey, the neutral
@@ -354,7 +371,8 @@ static int alloc_frame(Edge264MvcDecoder *dec, int id) {
 	// the slices decoding the bottom of the picture write meanwhile.
 	int guard = dec->sps.pic_width_in_mbs + 2;
 	unsigned samples_size = (dec->plane_size_Y + dec->plane_size_C + 16 + 63) & -64; // plus margin for overreads, and cache line alignment of mbs
-	unsigned mbs_size = sizeof(Edge264MvcMacroblock) * (guard + mbs);
+	unsigned cols_size = sizeof(Edge264MvcColMb) * ((mbs + 1) & ~1);
+	unsigned mbs_size = sizeof(Edge264MvcMacroblock) * (guard + mbs) + cols_size + mbs;
 	dec->alloc_cb((void **)&dec->samples_buffers[id], samples_size, (void **)&dec->mb_buffers[id], mbs_size, dec->alloc_arg);
 	Edge264MvcMacroblock *m = dec->mb_buffers[id];
 	if (dec->samples_buffers[id] && m) {
@@ -370,12 +388,11 @@ static int alloc_frame(Edge264MvcDecoder *dec, int id) {
 		for (int i = 0; i < guard; i++)
 			m[i] = unavail_mb;
 		m = dec->mb_buffers[id] = m + guard;
-		for (int i = 0; i < mbs; i += dec->sps.pic_width_in_mbs + 1) {
-			for (int j = i; j < i + dec->sps.pic_width_in_mbs; j++)
-				m[j].recovery_bits = 0;
-			if (i + dec->sps.pic_width_in_mbs < mbs)
-				m[i + dec->sps.pic_width_in_mbs] = unavail_mb;
-		}
+		for (int i = dec->sps.pic_width_in_mbs; i < mbs; i += dec->sps.pic_width_in_mbs + 1)
+			m[i] = unavail_mb;
+		dec->col_buffers[id] = (Edge264MvcColMb *)(m + mbs);
+		dec->claims[id] = (int8_t *)(m + mbs) + cols_size;
+		memset(dec->claims[id], 0, mbs);
 		if (id >= dec->frame_slots)
 			__atomic_store_n(&dec->frame_slots, id + 1, __ATOMIC_RELAXED);
 		return 0;
@@ -503,7 +520,9 @@ static void initialize_context(Edge264MvcContext *ctx, int currPic)
 	ctx->samples_mb[1] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_C + ctx->mby * ctx->t.stride[1] * ctx->t.mb_height_C + PLANE_C(&ctx->t, currPic);
 	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
 	int mb_offset = ctx->mbx + ctx->mby * (ctx->t.pic_width_in_mbs + 1);
-	ctx->mbCol = ctx->_mb = ctx->t.mb_buffer + mb_offset;
+	ctx->mb_offset = mb_offset;
+	ctx->mbCol = ctx->t.mb_buffer + mb_offset;
+	ctx->_mb = ctx->mb_base + mb_offset;
 	ctx->mbc_ring_size = ctx->t.pic_width_in_mbs + 2;
 	ctx->_mbc = ctx->mbc_ring + mb_offset % ctx->mbc_ring_size;
 	ctx->A4x4_int8_v = (i16x16){0, 0, 2, 2, 1, 4, 3, 6, 8, 8, 10, 10, 9, 12, 11, 14};
@@ -655,6 +674,7 @@ static void recover_slice(Edge264MvcContext *ctx, int currPic, int keep_mb) {
 	ctx->samples_mb[1] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_C + ctx->mby * ctx->t.stride[1] * ctx->t.mb_height_C + PLANE_C(&ctx->t, currPic);
 	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
 	int mb_offset = ctx->mbx + ctx->mby * (ctx->t.pic_width_in_mbs + 1);
+	ctx->mb_offset = mb_offset;
 	ctx->_mb = ctx->t.mb_buffer + mb_offset;
 	ctx->mbCol = ctx->t.mbCol_buffer ? ctx->t.mbCol_buffer + mb_offset : ctx->_mb; // no colocated picture outside B slices
 	unsigned num = ctx->CurrMbAddr - ctx->t.first_mb_in_slice;
@@ -807,12 +827,15 @@ static void recover_slice(Edge264MvcContext *ctx, int currPic, int keep_mb) {
 					colocated_cross(ctx);
 				decode_direct_mv_pred(ctx, 0xffffffff);
 			}
+			if (ctx->t.col_buffer)
+				store_colocated(ctx);
 		}
-		__atomic_store_n(&ctx->_mb->recovery_bits, ctx->t.frame_flip_bit + 2, __ATOMIC_RELEASE);
+		__atomic_store_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit + 2, __ATOMIC_RELEASE);
 		
 		// point to the next macroblock
 	next_mb:
 		ctx->_mb++;
+		ctx->mb_offset++;
 		ctx->mbx++;
 		ctx->mbCol++;
 		ctx->samples_mb[0] += ctx->t.mbw_Y;
@@ -820,6 +843,7 @@ static void recover_slice(Edge264MvcContext *ctx, int currPic, int keep_mb) {
 		ctx->samples_mb[2] += ctx->t.mbw_C;
 		if (ctx->mbx >= ctx->t.pic_width_in_mbs) {
 			ctx->_mb++;
+			ctx->mb_offset++;
 			ctx->mbx = 0;
 			ctx->mby++;
 			ctx->mbCol++;
@@ -855,7 +879,7 @@ static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
 	c->samples_mb[0] = c->t.samples_buffers[currPic] + c->mbx * c->t.mbw_Y + c->mby * c->t.stride[0] * 16;
 	c->samples_mb[1] = c->t.samples_buffers[currPic] + c->mbx * c->t.mbw_C + c->mby * c->t.stride[1] * c->t.mb_height_C + PLANE_C(&c->t, currPic);
 	c->samples_mb[2] = c->samples_mb[1] + c->t.stride_Cr;
-	c->_mb = (Edge264MvcMacroblock *)c->t.mb_buffer + c->mbx + c->mby * (c->t.pic_width_in_mbs + 1);
+	c->_mb = c->mb_base + c->mbx + c->mby * (c->t.pic_width_in_mbs + 1);
 	for (int addr = from; addr < to; addr++) {
 		deblock_mb(c);
 		c->_mb++;
@@ -921,6 +945,7 @@ static void deblock_concealed(Edge264MvcDecoder *dec, int pic, int from) {
 	c.t.mb_buffer = m;
 	c.t.samples_buffers[pic] = dec->samples_buffers[pic];
 	c.deblock_offB = width + 1;
+	c.mb_base = m;
 	deblock_range(&c, pic, from, total);
 }
 
@@ -1070,6 +1095,64 @@ static int spec_rows(Edge264MvcContext *c, int slot, int restore) {
 
 
 /**
+ * The window of macroblocks of a worker holds the last rows of the slice it
+ * decodes, with the same layout as the macroblock array of a frame (a row of
+ * width + 1 macroblocks, the last one unavailable), so that the neighbours are
+ * at the same offsets in both. mb_base is where the array would start for the
+ * offsets of these rows. It holds MB_WINDOW_ROWS rows after one of guard (see
+ * alloc_frame), and once it is full the last two rows go back to its start, as
+ * deblocking a row (a row behind decoding) reads the one above it.
+ *
+ * It suits a slice that deblocks its macroblocks while decoding them. The
+ * macroblocks around its ends go through the array of the frame: those above
+ * and left of the first one are copied from there, for deblocking, and the last
+ * ones are copied there for the next slice (store_mb_window).
+ */
+static void open_mb_window(Edge264MvcContext *c, int slot) {
+	Edge264MvcDecoder *dec = c->d;
+	int stride = c->t.pic_width_in_mbs + 1, guard = stride + 1;
+	c->mb_base = c->t.mb_buffer;
+	c->mb_window_row = -1;
+	if (dec->mb_window_widths[slot] != stride) {
+		if (dec->mb_window_allocs[slot])
+			aligned_free(dec->mb_window_allocs[slot]);
+		int n = guard + MB_WINDOW_ROWS * stride;
+		Edge264MvcMacroblock *w = dec->mb_window_allocs[slot] = aligned_malloc(64, n * sizeof(*w));
+		dec->mb_window_widths[slot] = w ? stride : 0;
+		if (!w) // decode in the array of the frame
+			return;
+		for (int i = 0; i < n; i++)
+			w[i] = unavail_mb;
+	}
+	int first = c->t.first_mb_in_slice, width = stride - 1;
+	int x = (unsigned)first % (unsigned)width, y = (unsigned)first / (unsigned)width;
+	c->mb_window_row = 1;
+	c->mb_base = (Edge264MvcMacroblock *)dec->mb_window_allocs[slot] + guard - (y - 1) * stride;
+	if (c->t.disable_deblocking_filter_idc == 0) {
+		if (y > 0)
+			memcpy(c->mb_base + (y - 1) * stride + x, c->t.mb_buffer + (y - 1) * stride + x, (width - x) * sizeof(*c->_mb));
+		if (x > 0)
+			memcpy(c->mb_base + y * stride, c->t.mb_buffer + y * stride, x * sizeof(*c->_mb));
+	}
+}
+
+// Copies the macroblocks [from, to) of the window to the array of the frame,
+// and continues there.
+static void store_mb_window(Edge264MvcContext *c, int from, int to) {
+	int width = c->t.pic_width_in_mbs;
+	for (int addr = from; addr < to;) {
+		int n = min(width - addr % width, to - addr);
+		int off = addr % width + addr / width * (width + 1);
+		memcpy(c->t.mb_buffer + off, c->mb_base + off, n * sizeof(*c->_mb));
+		addr += n;
+	}
+	c->mb_base = c->t.mb_buffer;
+	c->mb_window_row = -1;
+}
+
+
+
+/**
  * This function is the entry point for worker threads, where they consume
  * tasks continuously until stopped by the parent process.
  */
@@ -1193,6 +1276,13 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 			c.t.next_deblock_idc = -1;
 			c.t.next_deblock_addr = INT_MIN;
 		}
+		// A slice deblocked in its turn is the last to need its macroblocks, but
+		// for those next to the slice after it, unless direct prediction from other
+		// pictures needs more of them than an Edge264MvcColMb.
+		c.mb_base = c.t.mb_buffer;
+		c.mb_window_row = -1;
+		if (in_turn && c.t.compact_col)
+			open_mb_window(&c, slot);
 		initialize_context(&c, currPic);
 		
 		// call the function containing the macroblock decoding loop
@@ -1254,7 +1344,7 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 			for (int addr = c.t.first_mb_in_slice; addr < c.CurrMbAddr; addr++) {
 				int off = c.t.MbaffFrameFlag ? (addr >> 1) % width + ((addr >> 1) / width * 2 + (addr & 1)) * (width + 1) :
 					addr % width + addr / width * (width + 1);
-				__atomic_store_n(&c.t.mb_buffer[off].recovery_bits, c.t.frame_flip_bit ^ 1, __ATOMIC_RELAXED);
+				__atomic_store_n(&c.t.claims[off], c.t.frame_flip_bit ^ 1, __ATOMIC_RELAXED);
 			}
 			ack_mb_bound(c.d, task_id, currPic);
 			mb_bound = c.t.mb_bound;
@@ -1275,6 +1365,19 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		int width = c.t.pic_width_in_mbs;
 		int keep_mb = ret == 0 ? end_mb : max((int)c.t.first_mb_in_slice,
 			c.t.disable_deblocking_filter_idc == 1 ? end_mb - end_mb % width : end_mb - width);
+		
+		// A slice in the window deblocks its last row there, then leaves the
+		// macroblocks that border the next slice in the array of the frame. On
+		// error, the rest of the process runs on that array, from the macroblocks
+		// above those not deblocked yet.
+		if (c.mb_window_row >= 0) {
+			int from = max(ret == 0 ? end_mb - width : min(c.t.next_deblock_addr, keep_mb) - width, (int)c.t.first_mb_in_slice);
+			if (ret == 0) {
+				deblock_range(&c, currPic, c.t.next_deblock_addr, end_mb);
+				c.t.next_deblock_addr = end_mb;
+			}
+			store_mb_window(&c, from, end_mb < width * c.t.pic_height_in_mbs || ret ? end_mb : from);
+		}
 		
 		// deblock and publish the slice after the preceding ones of its frame,
 		// so that each macroblock is deblocked with the parameters of its own
@@ -2217,8 +2320,15 @@ static void initialize_task(Edge264MvcDecoder *dec, Edge264MvcSeqParameterSet *s
 	t->plane_size_Y = dec->plane_size_Y;
 	t->plane_size_C = dec->plane_size_C;
 	t->prev_long_term_frames = dec->prev_long_term_frames & ~dec->prev_short_term_frames; // mask of only long-term frames
-	t->mb_buffer = (Edge264MvcMacroblock *)dec->mb_buffers[dec->currPic] +
-		t->bottom_field_flag * t->pic_height_in_mbs * (sps->pic_width_in_mbs + 1);
+	int field_mbs = t->bottom_field_flag * t->pic_height_in_mbs * (sps->pic_width_in_mbs + 1);
+	t->mb_buffer = (Edge264MvcMacroblock *)dec->mb_buffers[dec->currPic] + field_mbs;
+	t->claims = dec->claims[dec->currPic] + field_mbs;
+	// Only the references and the base views of MVC streams may be colocated
+	// pictures, the others are not worth the memory bandwidth.
+	t->compact_col = dec->compact_frames >> dec->currPic & 1;
+	t->col_buffer = dec->stored_col_frames >> dec->currPic & 1 ? dec->col_buffers[dec->currPic] : NULL;
+	t->colSrc_buffer = NULL;
+	t->colSrc_step = 0;
 	memcpy(t->samples_buffers, dec->samples_buffers, sizeof(t->samples_buffers));
 	t->interlaced = dec->interlaced;
 	t->field_C_adjust = 0;
@@ -2251,6 +2361,10 @@ static void initialize_task(Edge264MvcDecoder *dec, Edge264MvcSeqParameterSet *s
 		int slot = t->interlaced ? col & (FIELD_ID - 1) : col;
 		int field_col = t->interlaced && (dec->field_frames >> slot & 1);
 		t->mbCol_buffer = (Edge264MvcMacroblock *)dec->mb_buffers[slot];
+		if (dec->compact_frames >> slot & 1) {
+			t->colSrc_step = dec->stored_col_frames >> slot & 1;
+			t->colSrc_buffer = t->colSrc_step ? dec->col_buffers[slot] : &unavail_col;
+		}
 		if (t->field_pic_flag && field_col) {
 			t->mbCol_buffer += (col >= FIELD_ID) * t->pic_height_in_mbs * (sps->pic_width_in_mbs + 1);
 		} else if (t->field_pic_flag) {
@@ -2406,12 +2520,13 @@ static int conceal_frame(Edge264MvcDecoder *dec, int id) {
 	}
 	int8_t recovery_bits = ((dec->frame_flip_bits >> slot) & 1) + 2;
 	Edge264MvcMacroblock *m = dec->mb_buffers[slot] + bottom * height * (width + 1);
+	int8_t *claims = dec->claims[slot] + bottom * height * (width + 1);
 	for (int addr = from; addr < total_mbs; addr++) {
 		int x = addr % width;
 		int y = addr / width;
 		// keep the macroblocks a slice decoded or recovered in this picture (their
 		// recovery bit 0 matches the picture's), which do not depend on timing
-		if ((m[y * (width + 1) + x].recovery_bits & 1) == (recovery_bits & 1))
+		if ((claims[y * (width + 1) + x] & 1) == (recovery_bits & 1))
 			continue;
 		int rows_C = dec->sps.ChromaArrayType == 2 ? 16 : 8;
 		int wY = 16 << (dec->sps.BitDepth_Y > 8), wC = 8 << (dec->sps.BitDepth_C > 8); // bytes per macroblock row
@@ -2433,7 +2548,9 @@ static int conceal_frame(Edge264MvcDecoder *dec, int id) {
 		int row = y * (width + 1);
 		m[row + x] = unavail_mb;
 		m[row + x].error_probability = 100;
-		m[row + x].recovery_bits = recovery_bits;
+		claims[row + x] = recovery_bits;
+		if (dec->stored_col_frames >> slot & 1)
+			clear_colocated(dec, slot, row + x, row + x + 1);
 		if (x == width - 1 && row + width < mbs)
 			m[row + width] = unavail_mb;
 	}
@@ -2638,7 +2755,7 @@ static noinline int claim_after_older_slices(Edge264MvcContext *ctx) {
 			pthread_cond_wait(&dec->frame_progress[ctx->currPic], &dec->lock);
 	}
 	pthread_mutex_unlock(&dec->lock);
-	return __atomic_exchange_n(&ctx->_mb->recovery_bits, ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL) != ctx->t.frame_flip_bit;
+	return __atomic_exchange_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL) != ctx->t.frame_flip_bit;
 }
 
 
@@ -3189,14 +3306,13 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 			// (see settle_recovery_bits)
 			Edge264MvcMacroblock *m = dec->mb_buffers[i];
 			int width = dec->sps.pic_width_in_mbs;
-			int8_t flip = dec->frame_flip_bits >> i & 1;
 			for (int row = 0; row < dec->sps.pic_height_in_mbs * (width + 1); row += width + 1) {
-				for (int x = row; x < row + width; x++) {
-					int8_t recovery_bits = m[x].recovery_bits;
+				for (int x = row; x < row + width; x++)
 					m[x] = unavail_mb;
-					m[x].recovery_bits = (recovery_bits & ~1) | flip;
-				}
 			}
+			settle_recovery_bits(dec, i);
+			mark_compact_frame(dec, i, 1);
+			clear_colocated(dec, i, 0, dec->sps.pic_height_in_mbs * (width + 1) - 1);
 			prev = i;
 			dec->remaining_mbs[i] = 0;
 			if (dec->interlaced) { // a frame, not a pair of fields
@@ -3280,6 +3396,7 @@ int ADD_VARIANT(parse_slice_layer_without_partitioning)(Edge264MvcDecoder *dec, 
 		// gave it that slot. Settle them first.
 		if (!frame_complete(dec, currPic))
 			settle_recovery_bits(dec, currPic);
+		mark_compact_frame(dec, currPic, dec->nal_ref_idc != 0 || dec->ssps.BitDepth_Y != 0 || dec->stored_ssps.BitDepth_Y != 0);
 		dec->frame_flip_bits ^= (FrameMask)1 << currPic;
 		dec->FrameIds[currPic] = ++dec->prevFrameId;
 		// choose the reference a damaged part of this picture would be concealed

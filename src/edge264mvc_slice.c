@@ -2065,6 +2065,16 @@ static noinline int fmo_neighbours(Edge264MvcContext *ctx) {
 	return !availA | !availB << 1 | !availC << 2 | !availD << 3;
 }
 
+// Moves the last two rows of a full window to its start (see open_mb_window).
+static noinline void slide_mb_window(Edge264MvcContext *ctx) {
+	int stride = ctx->t.pic_width_in_mbs + 1, rows = MB_WINDOW_ROWS - 2;
+	Edge264MvcMacroblock *start = ctx->_mb - MB_WINDOW_ROWS * stride;
+	memcpy(start, start + rows * stride, 2 * stride * sizeof(*start));
+	ctx->_mb -= rows * stride;
+	ctx->mb_base -= rows * stride;
+	ctx->mb_window_row = 2;
+}
+
 /**
  * Moves to the next macroblock of the slice group (8.2.2 nextMbAddress), or
  * returns 0 at the end of the group. The pointers that parse_slice_data moves
@@ -2087,6 +2097,7 @@ static noinline int fmo_next_mb(Edge264MvcContext *ctx) {
 	ctx->CurrMbAddr = n;
 	ctx->mbx = x;
 	ctx->mby = y;
+	ctx->mb_offset = off;
 	ctx->_mb = ctx->t.mb_buffer + off;
 	ctx->mbCol = ctx->t.slice_type == 1 ? ctx->t.mbCol_buffer + off : ctx->_mb;
 	ctx->_mbc = ctx->mbc_ring + off % ctx->mbc_ring_size;
@@ -2129,11 +2140,13 @@ static noinline void CAFUNC(parse_slice_data)
 		}
 		if (ctx->CurrMbAddr >= ctx->t.mb_bound)
 			return;
-		// reason: the claim is the first write to the macroblock, whose cache lines
-		// another thread usually wrote last, so fetch those of the next one into
+		// reason: in the array of the frame, the cache lines of a macroblock were
+		// usually last written by another thread, so fetch those of the next one into
 		// L2 ahead of it (into L1 they displaced data of CABAC-heavy macroblocks)
-		for (int l = 0; l < (int)sizeof(*mb); l += 64)
-			__builtin_prefetch((char *)(mb + 1) + l, 0, 2);
+		if (ctx->mb_window_row < 0) {
+			for (int l = 0; l < (int)sizeof(*mb); l += 64)
+				__builtin_prefetch((char *)(mb + 1) + l, 0, 2);
+		}
 		// reason: the samples a picture writes were last used by an older picture
 		// in its slot and have mostly left the caches, and every first write to a
 		// cache line waited for it to be read, so fetch the rows of the next 64
@@ -2151,7 +2164,7 @@ static noinline void CAFUNC(parse_slice_data)
 				__builtin_prefetch(p + y * ctx->t.stride[1] + ctx->t.stride_Cr, 1, 2);
 			}
 		}
-		int prev_recovery_bits = __atomic_exchange_n(&mb->recovery_bits, ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
+		int prev_recovery_bits = __atomic_exchange_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
 		if (prev_recovery_bits == ctx->t.frame_flip_bit && !claim_after_older_slices(ctx)) {
 			ctx->stopped_on_claim = 1;
 			return;
@@ -2317,6 +2330,8 @@ static noinline void CAFUNC(parse_slice_data)
 			if (mb->f.transform_size_8x8_flag)
 				mb->nC_Y_v = (i8x16)((i32x4)mb->nC_Y_v == 0) - -1;
 		#endif
+		if (ctx->t.col_buffer)
+			store_colocated(ctx);
 		// with slice groups, jump to the next macroblock of the group, the slice
 		// ending with the group (the picture is deblocked once complete)
 		if (__builtin_expect(ctx->t.fmo_map != NULL, 0)) {
@@ -2347,8 +2362,12 @@ static noinline void CAFUNC(parse_slice_data)
 		ctx->mbx++;
 		ctx->CurrMbAddr++;
 		ctx->mbCol++;
+		ctx->mb_offset++;
 		if (ctx->mbx >= ctx->t.pic_width_in_mbs) {
 			mb++; // skip the empty macroblock at the edge
+			ctx->mb_offset++;
+			if (ctx->mb_window_row >= 0 && ++ctx->mb_window_row == MB_WINDOW_ROWS)
+				slide_mb_window(ctx);
 			*mbc = unavail_mbc;
 			advance_mbc(ctx);
 			ctx->mbCol++;
@@ -2925,7 +2944,8 @@ static noinline void CAFUNC(parse_slice_data_mbaff_loop)
 		int px = ctx->mbaff_px, py = ctx->mbaff_py;
 		Edge264MvcMacroblock *real = mbaff_pair_mb(ctx, px, py, bottom);
 		ctx->_mb = ctx->mbaff_mb = real;
-		int prev_recovery_bits = __atomic_exchange_n(&real->recovery_bits, ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
+		ctx->mb_offset = real - ctx->t.mb_buffer;
+		int prev_recovery_bits = __atomic_exchange_n(&ctx->t.claims[ctx->mb_offset], ctx->t.frame_flip_bit, __ATOMIC_ACQ_REL);
 		if (prev_recovery_bits == ctx->t.frame_flip_bit && !claim_after_older_slices(ctx))
 			return;
 		
@@ -3045,9 +3065,8 @@ static noinline void CAFUNC(parse_slice_data_mbaff_loop)
 		#endif
 		mb->f.mb_field_decoding_flag = ctx->mb_field;
 		
-		// copy the macroblock back, except recovery_bits that it claimed above
-		memcpy(real, mb, 1);
-		memcpy((char *)real + 2, (char *)mb + 2, sizeof(*mb) - 2);
+		// copy the macroblock back
+		*real = *mb;
 		*mbaff_pair_mbc(ctx, px, py, bottom) = *mbc;
 		ctx->_mb = real;
 		

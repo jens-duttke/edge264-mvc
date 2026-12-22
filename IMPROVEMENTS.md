@@ -34,6 +34,7 @@ Measured on an 8-core / 16-thread laptop CPU, by running the old and new build s
 | Keep the CABAC range and offset in registers through the loops over the coefficients of a residual block (`get_ae_regs`), instead of storing and reloading them for every bin | 1% faster on MVC with 16 threads, 0.5% single-threaded |
 | Prefetch the values of the next macroblock into L2 before claiming the current one, whose first write waited for cache lines another thread had written last | 3.5% faster on 1080p and 6% on 4K with 16 threads, 2% single-threaded on 4K |
 | Prefetch the next 64 bytes of each row of samples a picture writes, since the older picture in its slot has mostly left the caches and every first write to a cache line waited for it to be read | 7% faster single-threaded on MVC and 1080p and 9% on 4K, with 7% to 10% less CPU time on 2 threads and 1.5% to 3% faster with 16 threads |
+| Decode in a window of the last three rows of macroblocks per worker, which stays in the L2 cache (`open_mb_window`), instead of the array of the picture, and leave in the picture only what direct prediction may read of it later, 32 instead of 192 bytes per macroblock (`Edge264MvcColMb`) | 8% to 14% less time with 16 threads, 2% less single-threaded on 2D video |
 
 ## MVC / stereo correctness
 

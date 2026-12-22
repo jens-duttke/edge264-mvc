@@ -9,7 +9,7 @@ edge264-mvc is derived from [edge264](https://github.com/tvlabs/edge264) by Thib
 ## Why edge264-mvc
 
 - **3D Blu-ray decoding that works end to end** - both eye views of every picture, paired and in display order, tested on complete commercial 3D Blu-ray films.
-- **Fast** - consecutive pictures are decoded in parallel on all cores: on an 8-core CPU, 1080p video decodes about 5 times as fast with all cores as with one. On a single core, edge264-mvc is faster than edge264 as well, from about 20% to about 50% faster, depending on content, CPU and compiler. edge264's multithreading is an experimental feature that does not work, and edge264 itself fails on 3D Blu-ray and 4K video, even on one core.
+- **Fast** - consecutive pictures are decoded in parallel on all cores: on an 8-core CPU, 1080p video decodes 4 to 8 times as fast with all cores as with one, depending on its bitrate. On a single core, edge264-mvc is faster than edge264 as well, from about 20% to about 50% faster up to 1080p and up to about 75% faster on 4K video, depending on content, CPU and compiler. edge264's multithreading is an experimental feature that does not work, and in our tests edge264 failed on 3D Blu-ray video even on one core.
 - **Robust on damaged streams** - missing or damaged parts are concealed and decoding continues. The decoder is fuzzed under AddressSanitizer and UndefinedBehaviorSanitizer, and its threading is checked with ThreadSanitizer.
 - **A small API that is hard to misuse** - send NAL units, receive frames; timestamps travel with their pictures, every frame reports whether part of it was concealed, and the results have the same values on every platform.
 - **Tested on every change** - the output is compared with the ITU reference decoder on the conformance streams, on Linux and Windows, single- and multithreaded, and the decoder runs under the sanitizers and a fuzzer.
@@ -270,7 +270,7 @@ Thanks to Thibault Raffaillac (tvlabs) for edge264, to [@intrepidsilence](https:
 
 ### Switching from edge264
 
-Code written for edge264 moves over mostly by renaming. In return it gets multithreaded decoding on all cores, 3D Blu-ray and 4K video, and timestamps that travel with their pictures.
+Code written for edge264 moves over mostly by renaming. In return it gets multithreaded decoding on all cores, 3D Blu-ray video, and timestamps that travel with their pictures.
 
 | edge264 | edge264-mvc |
 |---|---|

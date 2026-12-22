@@ -38,6 +38,7 @@ Measured on an 8-core / 16-thread laptop CPU, by running the old and new build s
 | Decode and deblock the samples in two rows per worker as well, and write them to the picture once they are final, with stores that bypass the caches (`open_row_samples`, on x86), instead of reading every cache line of the picture before writing it | 6% to 13% less time with 16 threads, 6% less single-threaded on 4K |
 | Hold each CABAC context along with its four LPS ranges, and the range always normalized, so that a bin needs a single table lookup before its arithmetic, and choose between MPS and LPS without a branch (`cabac_next`) | 2% to 3% less time single-threaded on MVC and 1080p, 4% less with 16 threads on 480p and 720p |
 | Prefetch reference samples 128 bytes ahead, and each row of them once per 64 bytes rather than for every block (`prefetch_reference`) | 3% to 6% less time single-threaded, up to 5% less with 16 threads |
+| Compare the motion of macroblocks that are a single block at once, to skip those without any filtered edge earlier (`whole_mb_bS`), and filter the left and top edges of a macroblock without transposing all of it when its inner edges need no filter (`deblock_outer_8bit`) | 3% less time single-threaded on 1080p and 4K |
 
 ## MVC / stereo correctness
 

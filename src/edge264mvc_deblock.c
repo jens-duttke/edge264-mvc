@@ -958,6 +958,204 @@ static void deblock_Y_8bit(Edge264MvcContext *ctx) {
 
 
 
+// Stores of samples around a left edge, which are not aligned.
+static always_inline void store16(uint8_t *p, int16_t v) {memcpy(p, &v, 2);}
+static always_inline void store32(uint8_t *p, int32_t v) {memcpy(p, &v, 4);}
+static always_inline void store64(uint8_t *p, int64_t v) {memcpy(p, &v, 8);}
+
+/**
+ * Deblock only the left and top edges of a macroblock, as most of those filtered
+ * need no more: a single Inter block without coefficients next to another motion
+ * or to coefficients (or any macroblock whose QP is too low for its inner edges).
+ * This spares transposing the whole macroblock both ways.
+ */
+static void deblock_outer_8bit(Edge264MvcContext *ctx) {
+	ssize_t sY = ctx->t.stride[0], sC = ctx->t.stride[1], sCr = ctx->t.stride_Cr;
+	int chroma = ctx->t.ChromaArrayType != 0; // in monochrome the planes of the frame have a single value
+	int edges = mb->filter_edges;
+	mb->filter_edges = 0; // prevent redundant deblocking with deblock_idc==2 and ASO
+	
+	// luma left edge
+	uint8_t *p = ctx->samples_mb[0] - 4;
+	int interA = mb->mbIsInterFlag & mbA->mbIsInterFlag, tC0a = ctx->tC0_s[0];
+	if ((edges & 1) && (interA ? tC0a != -1 : ctx->alpha[8] != 0)) {
+		uint8_t *q = p + sY * 8;
+		i8x16 xb0 = ziplo8(loadu64(p         ), loadu64(p + sY    ));
+		i8x16 xb1 = ziplo8(loadu64(p + sY * 2), loadu64(p + sY * 3));
+		i8x16 xb2 = ziplo8(loadu64(p + sY * 4), loadu64(p + sY * 5));
+		i8x16 xb3 = ziplo8(loadu64(p + sY * 6), loadu64(p + sY * 7));
+		i8x16 xb4 = ziplo8(loadu64(q         ), loadu64(q + sY    ));
+		i8x16 xb5 = ziplo8(loadu64(q + sY * 2), loadu64(q + sY * 3));
+		i8x16 xb6 = ziplo8(loadu64(q + sY * 4), loadu64(q + sY * 5));
+		i8x16 xb7 = ziplo8(loadu64(q + sY * 6), loadu64(q + sY * 7));
+		i8x16 xc0 = ziplo16(xb0, xb1);
+		i8x16 xc1 = ziphi16(xb0, xb1);
+		i8x16 xc2 = ziplo16(xb2, xb3);
+		i8x16 xc3 = ziphi16(xb2, xb3);
+		i8x16 xc4 = ziplo16(xb4, xb5);
+		i8x16 xc5 = ziphi16(xb4, xb5);
+		i8x16 xc6 = ziplo16(xb6, xb7);
+		i8x16 xc7 = ziphi16(xb6, xb7);
+		i8x16 xd0 = ziplo32(xc0, xc2);
+		i8x16 xd1 = ziphi32(xc0, xc2);
+		i8x16 xd2 = ziplo32(xc1, xc3);
+		i8x16 xd3 = ziphi32(xc1, xc3);
+		i8x16 xd4 = ziplo32(xc4, xc6);
+		i8x16 xd5 = ziphi32(xc4, xc6);
+		i8x16 xd6 = ziplo32(xc5, xc7);
+		i8x16 xd7 = ziphi32(xc5, xc7);
+		i8x16 vW = ziplo64(xd0, xd4);
+		i8x16 vX = ziphi64(xd0, xd4);
+		i8x16 vY = ziplo64(xd1, xd5);
+		i8x16 vZ = ziphi64(xd1, xd5);
+		i8x16 v0 = ziplo64(xd2, xd6);
+		i8x16 v1 = ziphi64(xd2, xd6);
+		i8x16 v2 = ziplo64(xd3, xd7);
+		i8x16 v3 = ziphi64(xd3, xd7);
+		if (interA) {
+			DEBLOCK_LUMA_SOFT(vX, vY, vZ, v0, v1, v2, ctx->alpha[8], ctx->beta[8], tC0a);
+			i8x16 xe0 = ziplo8(vY, vZ);
+			i8x16 xe1 = ziphi8(vY, vZ);
+			i8x16 xe2 = ziplo8(v0, v1);
+			i8x16 xe3 = ziphi8(v0, v1);
+			i32x4 r[4] = {ziplo16(xe0, xe2), ziphi16(xe0, xe2), ziplo16(xe1, xe3), ziphi16(xe1, xe3)};
+			uint8_t *o = p + 2;
+			for (int i = 0; i < 4; i++, o += sY * 4) {
+				store32(o         , r[i][0]);
+				store32(o + sY    , r[i][1]);
+				store32(o + sY * 2, r[i][2]);
+				store32(o + sY * 3, r[i][3]);
+			}
+		} else {
+			DEBLOCK_LUMA_HARD(vW, vX, vY, vZ, v0, v1, v2, v3, ctx->alpha[8], ctx->beta[8]);
+			i8x16 xe0 = ziplo8(vW, vX);
+			i8x16 xe1 = ziphi8(vW, vX);
+			i8x16 xe2 = ziplo8(vY, vZ);
+			i8x16 xe3 = ziphi8(vY, vZ);
+			i8x16 xe4 = ziplo8(v0, v1);
+			i8x16 xe5 = ziphi8(v0, v1);
+			i8x16 xe6 = ziplo8(v2, v3);
+			i8x16 xe7 = ziphi8(v2, v3);
+			i8x16 xf0 = ziplo16(xe0, xe2);
+			i8x16 xf1 = ziphi16(xe0, xe2);
+			i8x16 xf2 = ziplo16(xe1, xe3);
+			i8x16 xf3 = ziphi16(xe1, xe3);
+			i8x16 xf4 = ziplo16(xe4, xe6);
+			i8x16 xf5 = ziphi16(xe4, xe6);
+			i8x16 xf6 = ziplo16(xe5, xe7);
+			i8x16 xf7 = ziphi16(xe5, xe7);
+			i64x2 r[8] = {ziplo32(xf0, xf4), ziphi32(xf0, xf4), ziplo32(xf1, xf5), ziphi32(xf1, xf5),
+				ziplo32(xf2, xf6), ziphi32(xf2, xf6), ziplo32(xf3, xf7), ziphi32(xf3, xf7)};
+			uint8_t *o = p;
+			for (int i = 0; i < 8; i++, o += sY * 2) {
+				store64(o     , r[i][0]);
+				store64(o + sY, r[i][1]);
+			}
+		}
+	}
+	
+	// chroma left edge, with Cb and Cr in the lower and upper halves of registers
+	int64_t tC0Ca = ctx->tC0_l[4];
+	if ((edges & 1) && chroma && !(interA && tC0Ca == -1)) {
+		static const i8x16 transpose4 = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15};
+		uint8_t *c = ctx->samples_mb[1] - 2;
+		i8x16 xa[4];
+		for (int i = 0; i < 4; i++) {
+			const uint8_t *s = c + (i >> 1) * sCr + (i & 1) * sC * 4;
+			xa[i] = shuffle(loadu32x4(s, s + sC, s + sC * 2, s + sC * 3), transpose4);
+		}
+		i8x16 xb0 = ziplo32(xa[0], xa[1]);
+		i8x16 xb1 = ziphi32(xa[0], xa[1]);
+		i8x16 xb2 = ziplo32(xa[2], xa[3]);
+		i8x16 xb3 = ziphi32(xa[2], xa[3]);
+		i8x16 vY = ziplo64(xb0, xb2);
+		i8x16 vZ = ziphi64(xb0, xb2);
+		i8x16 v0 = ziplo64(xb1, xb3);
+		i8x16 v1 = ziphi64(xb1, xb3);
+		if (interA) {
+			DEBLOCK_CHROMA_SOFT(vY, vZ, v0, v1, ctx->alpha_s[2], ctx->beta_s[2], tC0Ca);
+		} else {
+			DEBLOCK_CHROMA_HARD(vY, vZ, v0, v1, ctx->alpha_s[2], ctx->beta_s[2]);
+		}
+		i16x8 r0 = ziplo8(vZ, v0);
+		i16x8 r1 = ziphi8(vZ, v0);
+		c++;
+		for (int i = 0; i < 8; i++, c += sC) {
+			store16(c, r0[i]);
+			store16(c + sCr, r1[i]);
+		}
+	}
+	
+	// luma top edge
+	int interB = mb->mbIsInterFlag & mbB->mbIsInterFlag, tC0e = ctx->tC0_s[4];
+	p += 4;
+	if ((edges & 2) && (interB ? tC0e != -1 : ctx->alpha[12] != 0)) {
+		i8x16 hx = *(i8x16 *)(p - sY * 3);
+		i8x16 hy = *(i8x16 *)(p - sY * 2);
+		i8x16 hz = *(i8x16 *)(p - sY    );
+		i8x16 h0 = *(i8x16 *)(p         );
+		i8x16 h1 = *(i8x16 *)(p + sY    );
+		i8x16 h2 = *(i8x16 *)(p + sY * 2);
+		if (interB) {
+			DEBLOCK_LUMA_SOFT(hx, hy, hz, h0, h1, h2, ctx->alpha[12], ctx->beta[12], tC0e);
+		} else {
+			i8x16 hw = *(i8x16 *)(p - sY * 4);
+			i8x16 h3 = *(i8x16 *)(p + sY * 3);
+			DEBLOCK_LUMA_HARD(hw, hx, hy, hz, h0, h1, h2, h3, ctx->alpha[12], ctx->beta[12]);
+			*(i8x16 *)(p - sY * 3) = hx;
+			*(i8x16 *)(p + sY * 2) = h2;
+		}
+		*(i8x16 *)(p - sY * 2) = hy;
+		*(i8x16 *)(p - sY    ) = hz;
+		*(i8x16 *)(p         ) = h0;
+		*(i8x16 *)(p + sY    ) = h1;
+	}
+	
+	// chroma top edge
+	int64_t tC0Ce = ctx->tC0_l[6];
+	if ((edges & 2) && chroma && !(interB && tC0Ce == -1)) {
+		uint8_t *b = ctx->samples_mb[1], *r = b + sCr;
+		i8x16 hY = (i64x2){*(int64_t *)(b - sC * 2), *(int64_t *)(r - sC * 2)};
+		i8x16 hZ = (i64x2){*(int64_t *)(b - sC    ), *(int64_t *)(r - sC    )};
+		i8x16 h0 = (i64x2){*(int64_t *)(b         ), *(int64_t *)(r         )};
+		i8x16 h1 = (i64x2){*(int64_t *)(b + sC    ), *(int64_t *)(r + sC    )};
+		if (interB) {
+			DEBLOCK_CHROMA_SOFT(hY, hZ, h0, h1, ctx->alpha_s[3], ctx->beta_s[3], tC0Ce);
+		} else {
+			DEBLOCK_CHROMA_HARD(hY, hZ, h0, h1, ctx->alpha_s[3], ctx->beta_s[3]);
+		}
+		*(int64_t *)(b - sC) = ((i64x2)hZ)[0];
+		*(int64_t *)(r - sC) = ((i64x2)hZ)[1];
+		*(int64_t *)(b     ) = ((i64x2)h0)[0];
+		*(int64_t *)(r     ) = ((i64x2)h0)[1];
+	}
+}
+
+
+
+/**
+ * Compares the motion of an Inter macroblock with that of A and B, when each of
+ * the three is a single block, thus both edges have a single value of bS: 0 if
+ * the blocks use the same references with vectors that differ by less than an
+ * integer sample in frames (half that vertically in fields), either list by
+ * list or across lists, and 1 otherwise. Returns bS for A and B in bits 0 and 1.
+ */
+static always_inline int whole_mb_bS(Edge264MvcContext *ctx, i8x16 c3) {
+	int l1 = -(mb->refIdx[4] >= 0), l1A = -(mbA->refIdx[4] >= 0), l1B = -(mbB->refIdx[4] >= 0);
+	unsigned refs0 = (uint8_t)mb->refPic[0], refs1 = (uint8_t)(mb->refPic[4] | ~l1);
+	unsigned refsA = (uint8_t)mbA->refPic[0] | (uint8_t)(mbA->refPic[4] | ~l1A) << 8;
+	unsigned refsB = (uint8_t)mbB->refPic[0] | (uint8_t)(mbB->refPic[4] | ~l1B) << 8;
+	unsigned parallel = refs0 | refs1 << 8, cross = refs1 | refs0 << 8;
+	int32_t mv0 = mb->mvs_s[0], mv1 = mb->mvs_s[16] & l1;
+	i32x4 neighbours = {mbA->mvs_s[0], mbA->mvs_s[16] & l1A, mbB->mvs_s[0], mbB->mvs_s[16] & l1B};
+	i32x4 mvs = {mv0, mv1, mv0, mv1}, swapped = {mv1, mv0, mv1, mv0};
+	i8x16 diff = subsu8(packabd16(mvs, neighbours, swapped, neighbours), c3);
+	unsigned same = movemask((i8x16)((i32x4)diff == 0)); // 4 bits for each of A and B in parallel, then in cross
+	int sameA = (refsA == parallel && (same & 0xf)) || (refsA == cross && (same & 0xf00));
+	int sameB = (refsB == parallel && (same & 0xf0)) || (refsB == cross && (same & 0xf000));
+	return !sameA | !sameB << 1;
+}
+
 /**
  * Compute alpha, beta and tC0 for all planes and all edges (labeled a to h in
  * deblocking order) of the current macroblock, then tail-call to luma filter.
@@ -1004,6 +1202,23 @@ static noinline void deblock_mb(Edge264MvcContext *ctx)
 	mbA = (mb->filter_edges & 1) ? mb - 1 : mb;
 	mbB = (mb->filter_edges & 2) ? mb - ctx->deblock_offB : mb;
 	i8x16 zero = {};
+	
+	// most macroblocks and their neighbours are single blocks of similar motion
+	// without coefficients, for which no edge is filtered
+	uint32_t whole = little_endian32(0x1b5fbbff);
+	int whole_bS = -1;
+	i8x16 c3 = ctx->t.field_pic_flag ? (i8x16){3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1} : set8(3);
+	if ((mb->mbIsInterFlag & mbA->mbIsInterFlag & mbB->mbIsInterFlag) &&
+		mb->f.inter_eqs_s == whole && mbA->f.inter_eqs_s == whole && mbB->f.inter_eqs_s == whole) {
+		static const i8x16 rightA = {0, 0, 0, 0, 0, -1, 0, -1, 0, 0, 0, 0, 0, -1, 0, -1};
+		static const i8x16 bottomB = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0, -1, -1};
+		whole_bS = whole_mb_bS(ctx, c3);
+		i8x16 nC = mb->nC_Y_v | (mbA->nC_Y_v & rightA) | (mbB->nC_Y_v & bottomB);
+		if (whole_bS == 0 && movemask(nC == zero) == 0xffff) {
+			mb->filter_edges = 0; // prevent redundant deblocking with deblock_idc==2 and ASO
+			return;
+		}
+	}
 	i8x16 qP = set32((int32_t)mb->QP_s & 0xffffff);
 	i32x4 qPAB = {(int32_t)mbA->QP_s & 0xffffff, (int32_t)mbB->QP_s & 0xffffff};
 	i8x16 qPav = avgu8(qP, ziplo64(qP, qPAB)); // mid/mid/A/B
@@ -1035,9 +1250,11 @@ static noinline void deblock_mb(Edge264MvcContext *ctx)
 		// whose vertical components differ by 4 quarter frame samples in frames, by
 		// 2 quarter field samples in fields (8.7.2.1)
 		i8x16 bS0aceg, bS0bdfh;
-		i8x16 c3 = ctx->t.field_pic_flag ? (i8x16){3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1} : set8(3);
 		static const i8x16 shufVHAB = {0, 2, 1, 3, 0, 1, 2, 3, 9, 11, 0, 2, 14, 15, 0, 1};
-		if ((mb->refIdx_s[1] & mbA->refIdx_s[1] & mbB->refIdx_s[1]) == -1) { // P macroblocks
+		if (whole_bS >= 0) {
+			bS0aceg = (i32x4){(whole_bS & 1) - 1, -1, (whole_bS >> 1) - 1, -1};
+			bS0bdfh = set8(-1);
+		} else if ((mb->refIdx_s[1] & mbA->refIdx_s[1] & mbB->refIdx_s[1]) == -1) { // P macroblocks
 			i16x8 mvsv0 = unziphi32(mbA->mvs_v[1], mbA->mvs_v[3]);
 			i16x8 mvsv1 = unziplo32(mb->mvs_v[0], mb->mvs_v[2]);
 			i16x8 mvsv2 = unziphi32(mb->mvs_v[0], mb->mvs_v[2]);
@@ -1206,6 +1423,14 @@ static noinline void deblock_mb(Edge264MvcContext *ctx)
 			mb->filter_edges = 0; // prevent redundant deblocking with deblock_idc==2 and ASO
 			return;
 		}
+	}
+	
+	// (the edges at b, d, f and h are only those of 4x4 blocks)
+	int32_t inner = ctx->tC0_s[2] & ctx->tC0_s[6] & ctx->tC0_s[10] & ctx->tC0_s[11] & ctx->tC0_s[14] & ctx->tC0_s[15] &
+		(ctx->tC0_s[1] & ctx->tC0_s[3] & ctx->tC0_s[5] & ctx->tC0_s[7] | -(int32_t)mb->f.transform_size_8x8_flag);
+	if (inner == -1 && ctx->t.ChromaArrayType < 2 && !ctx->t.px_shift && !ctx->t.field_pic_flag) {
+		deblock_outer_8bit(ctx);
+		return;
 	}
 	
 	// The horizontal edge of a macroblock of a field picture next to an intra

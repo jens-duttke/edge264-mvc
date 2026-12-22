@@ -33,6 +33,19 @@ static always_inline void locate_samples(Edge264MvcContext *c, int currPic) {
 }
 
 /**
+ * Returns the first macroblock of a row, and the offset from there to the row
+ * above it.
+ */
+static always_inline Edge264MvcMacroblock *mb_row(Edge264MvcContext *c, int y) {
+	int stride = c->t.pic_width_in_mbs + 1;
+	return c->mb_window ? c->mb_window + (unsigned)y % MB_WINDOW_ROWS * stride : c->t.mb_buffer + y * stride;
+}
+static always_inline int mb_row_above(Edge264MvcContext *c, int y) {
+	int stride = c->t.pic_width_in_mbs + 1;
+	return c->mb_window && (unsigned)y % MB_WINDOW_ROWS == 0 ? (1 - MB_WINDOW_ROWS) * stride : stride;
+}
+
+/**
  * Deblock the macroblocks [from, to) of frame currPic in raster order.
  */
 static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
@@ -41,7 +54,8 @@ static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
 	c->mby = (unsigned)from / (unsigned)c->t.pic_width_in_mbs;
 	c->mbx = (unsigned)from % (unsigned)c->t.pic_width_in_mbs;
 	locate_samples(c, currPic);
-	c->_mb = c->mb_base + c->mbx + c->mby * (c->t.pic_width_in_mbs + 1);
+	c->_mb = mb_row(c, c->mby) + c->mbx;
+	c->deblock_offB = mb_row_above(c, c->mby);
 	for (int addr = from; addr < to; addr++) {
 		deblock_mb(c);
 		c->_mb++;
@@ -50,9 +64,10 @@ static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
 		c->samples_mb[1] += c->t.mbw_C;
 		c->samples_mb[2] += c->t.mbw_C;
 		if (c->mbx >= c->t.pic_width_in_mbs) {
-			c->_mb++;
 			c->mbx = 0;
 			c->mby++;
+			c->_mb = mb_row(c, c->mby);
+			c->deblock_offB = mb_row_above(c, c->mby);
 			locate_samples(c, currPic);
 		}
 	}
@@ -62,12 +77,10 @@ static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
 
 /**
  * The window of macroblocks of a worker holds the last rows of the slice it
- * decodes, with the same layout as the macroblock array of a frame (a row of
- * width + 1 macroblocks, the last one unavailable), so that the neighbours are
- * at the same offsets in both. mb_base is where the array would start for the
- * offsets of these rows. It holds MB_WINDOW_ROWS rows after one of guard (see
- * alloc_frame), and once it is full the last two rows go back to its start, as
- * deblocking a row (a row behind decoding) reads the one above it.
+ * decodes, as a ring where row y of the picture is row y % MB_WINDOW_ROWS. A
+ * row is one of the macroblock array of a frame (width + 1 macroblocks, the last
+ * one unavailable), and the ring comes after one of guard (see alloc_frame).
+ * Deblocking a row (a row behind decoding) reads the one above it, thus three.
  *
  * It suits a slice that deblocks its macroblocks while decoding them. The
  * macroblocks around its ends go through the array of the frame: those above
@@ -76,13 +89,12 @@ static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
  */
 static void open_mb_window(Edge264MvcContext *c, int slot) {
 	Edge264MvcDecoder *dec = c->d;
-	int stride = c->t.pic_width_in_mbs + 1, guard = stride + 1;
-	c->mb_base = c->t.mb_buffer;
-	c->mb_window_row = -1;
+	int stride = c->t.pic_width_in_mbs + 1;
+	c->mb_window = NULL;
 	if (dec->mb_window_widths[slot] != stride) {
 		if (dec->mb_window_allocs[slot])
 			aligned_free(dec->mb_window_allocs[slot]);
-		int n = guard + MB_WINDOW_ROWS * stride;
+		int n = (1 + MB_WINDOW_ROWS) * stride;
 		Edge264MvcMacroblock *w = dec->mb_window_allocs[slot] = aligned_malloc(64, n * sizeof(*w));
 		dec->mb_window_widths[slot] = w ? stride : 0;
 		if (!w) // decode in the array of the frame
@@ -92,13 +104,12 @@ static void open_mb_window(Edge264MvcContext *c, int slot) {
 	}
 	int first = c->t.first_mb_in_slice, width = stride - 1;
 	int x = (unsigned)first % (unsigned)width, y = (unsigned)first / (unsigned)width;
-	c->mb_window_row = 1;
-	c->mb_base = (Edge264MvcMacroblock *)dec->mb_window_allocs[slot] + guard - (y - 1) * stride;
+	c->mb_window = (Edge264MvcMacroblock *)dec->mb_window_allocs[slot] + stride;
 	if (c->t.disable_deblocking_filter_idc == 0) {
 		if (y > 0)
-			memcpy(c->mb_base + (y - 1) * stride + x, c->t.mb_buffer + (y - 1) * stride + x, (width - x) * sizeof(*c->_mb));
+			memcpy(mb_row(c, y - 1) + x, c->t.mb_buffer + (y - 1) * stride + x, (width - x) * sizeof(*c->_mb));
 		if (x > 0)
-			memcpy(c->mb_base + y * stride, c->t.mb_buffer + y * stride, x * sizeof(*c->_mb));
+			memcpy(mb_row(c, y), c->t.mb_buffer + y * stride, x * sizeof(*c->_mb));
 	}
 }
 
@@ -107,23 +118,11 @@ static void open_mb_window(Edge264MvcContext *c, int slot) {
 static void store_mb_window(Edge264MvcContext *c, int from, int to) {
 	int width = c->t.pic_width_in_mbs;
 	for (int addr = from; addr < to;) {
-		int n = min(width - addr % width, to - addr);
-		int off = addr % width + addr / width * (width + 1);
-		memcpy(c->t.mb_buffer + off, c->mb_base + off, n * sizeof(*c->_mb));
+		int x = addr % width, y = addr / width, n = min(width - x, to - addr);
+		memcpy(c->t.mb_buffer + y * (width + 1) + x, mb_row(c, y) + x, n * sizeof(*c->_mb));
 		addr += n;
 	}
-	c->mb_base = c->t.mb_buffer;
-	c->mb_window_row = -1;
-}
-
-// Moves the last two rows of a full window to its start (see open_mb_window).
-static noinline void slide_mb_window(Edge264MvcContext *ctx) {
-	int stride = ctx->t.pic_width_in_mbs + 1, rows = MB_WINDOW_ROWS - 2;
-	Edge264MvcMacroblock *start = ctx->_mb - MB_WINDOW_ROWS * stride;
-	memcpy(start, start + rows * stride, 2 * stride * sizeof(*start));
-	ctx->_mb -= rows * stride;
-	ctx->mb_base -= rows * stride;
-	ctx->mb_window_row = 2;
+	c->mb_window = NULL;
 }
 
 
@@ -155,7 +154,7 @@ static noinline void open_row_samples(Edge264MvcContext *c, int slot, int currPi
 	size_t sY = c->t.stride[0], sC = c->t.stride[1];
 	c->col_base = c->t.col_buffer;
 	uint8_t *pic = c->t.samples_buffers[currPic];
-	if (!STREAM_ROWS || c->mb_window_row < 0 || (((uintptr_t)pic | c->t.plane_size_Y) & 15) || ((sY | sC) & 15))
+	if (!STREAM_ROWS || !c->mb_window || (((uintptr_t)pic | c->t.plane_size_Y) & 15) || ((sY | sC) & 15))
 		return;
 	int hC = c->t.mb_height_C;
 	size_t size_Y = 64 + (ROW_GUARD + 16) * sY, size = (size_Y + 64 + (ROW_GUARD + hC) * sC + 127) & -64;

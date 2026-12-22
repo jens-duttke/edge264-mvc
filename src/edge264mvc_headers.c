@@ -514,14 +514,15 @@ static void initialize_context(Edge264MvcContext *ctx, int currPic)
 	union { int8_t q[MAX_FRAMES]; i8x16 v[MAX_FRAMES / 16]; } tb, td;
 	ctx->CurrMbAddr = ctx->t.first_mb_in_slice;
 	ctx->mbaff_skip = -1;
-	ctx->deblock_offB = ctx->t.pic_width_in_mbs + 1;
 	ctx->mby = (unsigned)ctx->t.first_mb_in_slice / (unsigned)ctx->t.pic_width_in_mbs;
 	ctx->mbx = (unsigned)ctx->t.first_mb_in_slice % (unsigned)ctx->t.pic_width_in_mbs;
 	locate_samples(ctx, currPic);
 	int mb_offset = ctx->mbx + ctx->mby * (ctx->t.pic_width_in_mbs + 1);
 	ctx->mb_offset = mb_offset;
 	ctx->mbCol = ctx->t.mb_buffer + mb_offset;
-	ctx->_mb = ctx->mb_base + mb_offset;
+	ctx->_mb = mb_row(ctx, ctx->mby) + ctx->mbx;
+	ctx->mb_offB = mb_row_above(ctx, ctx->mby);
+	ctx->deblock_offB = mb_row_above(ctx, ctx->mby + MB_WINDOW_ROWS - 1);
 	ctx->mbc_ring_size = ctx->t.pic_width_in_mbs + 2;
 	ctx->_mbc = ctx->mbc_ring + mb_offset % ctx->mbc_ring_size;
 	ctx->A4x4_int8_v = (i16x16){0, 0, 2, 2, 1, 4, 3, 6, 8, 8, 10, 10, 9, 12, 11, 14};
@@ -913,7 +914,7 @@ static void deblock_concealed(Edge264MvcDecoder *dec, int pic, int from) {
 	c.t.mb_buffer = m;
 	c.t.samples_buffers[pic] = dec->samples_buffers[pic];
 	c.deblock_offB = width + 1;
-	c.mb_base = m;
+	c.mb_window = NULL;
 	c.row_samples[0] = c.row_samples[1] = NULL;
 	deblock_range(&c, pic, from, total);
 }
@@ -1191,8 +1192,7 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		// A slice deblocked in its turn is the last to need its macroblocks, but
 		// for those next to the slice after it, unless direct prediction from other
 		// pictures needs more of them than an Edge264MvcColMb.
-		c.mb_base = c.t.mb_buffer;
-		c.mb_window_row = -1;
+		c.mb_window = NULL;
 		c.row_samples[0] = c.row_samples[1] = NULL;
 		c.col_base = c.t.col_buffer;
 		if (in_turn && c.t.compact_col) {
@@ -1286,7 +1286,7 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		// macroblocks that border the next slice in the array of the frame. On
 		// error, the rest of the process runs on that array, from the macroblocks
 		// above those not deblocked yet.
-		if (c.mb_window_row >= 0) {
+		if (c.mb_window) {
 			int from = max(ret == 0 ? end_mb - width : min(c.t.next_deblock_addr, keep_mb) - width, (int)c.t.first_mb_in_slice);
 			if (c.row_samples[0]) {
 				close_row_samples(&c, currPic, ret != 0);

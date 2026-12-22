@@ -2046,6 +2046,39 @@ static noinline int fmo_next_mb(Edge264MvcContext *ctx) {
 	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
 	return 1;
 }
+
+// Sets the offsets of the motion vectors of B, and of C and D above.
+static void locate_mvs_above(Edge264MvcContext *ctx) {
+	int offB_int32 = ctx->mb_offB * ((int)sizeof(*mb) >> 2);
+	ctx->mvs_B[0] = 10 - offB_int32;
+	ctx->mvs_B[1] = 11 - offB_int32;
+	ctx->mvs_B[4] = 14 - offB_int32;
+	ctx->mvs_B[5] = 15 - offB_int32;
+	ctx->mvs_C[0] = 11 - offB_int32;
+	ctx->mvs_C[1] = 14 - offB_int32;
+	ctx->mvs_C[4] = 15 - offB_int32;
+	ctx->mvs_D[1] = 10 - offB_int32;
+	ctx->mvs_D[4] = 11 - offB_int32;
+	ctx->mvs_D[5] = 14 - offB_int32;
+}
+
+// Points mb to the first macroblock of row mby, whose neighbours above are at
+// other offsets where the ring of rows wraps around.
+static always_inline void next_mb_row(Edge264MvcContext *ctx) {
+	mb = mb_row(ctx, ctx->mby);
+	int offB = mb_row_above(ctx, ctx->mby);
+	ctx->deblock_offB = ctx->mb_offB;
+	if (offB != ctx->mb_offB) {
+		ctx->mb_offB = offB;
+		int decoded = ctx->CurrMbAddr - (int)ctx->t.first_mb_in_slice, size = (int)sizeof(*mb) >> 2;
+		if (decoded >= ctx->t.pic_width_in_mbs) { // else parse_slice_data sets them later
+			locate_mvs_above(ctx);
+			ctx->mvs_C[5] = 10 - (offB - 1) * size;
+			if (decoded > ctx->t.pic_width_in_mbs)
+				ctx->mvs_D[0] = 15 - (offB + 1) * size;
+		}
+	}
+}
 #endif
 
 
@@ -2083,7 +2116,7 @@ static noinline void CAFUNC(parse_slice_data)
 		// reason: in the array of the frame, the cache lines of a macroblock were
 		// usually last written by another thread, so fetch those of the next one into
 		// L2 ahead of it (into L1 they displaced data of CABAC-heavy macroblocks)
-		if (ctx->mb_window_row < 0) {
+		if (!ctx->mb_window) {
 			for (int l = 0; l < (int)sizeof(*mb); l += 64)
 				__builtin_prefetch((char *)(mb + 1) + l, 0, 2);
 		}
@@ -2114,7 +2147,7 @@ static noinline void CAFUNC(parse_slice_data)
 		int unavail16x16 = (ctx->mbx == 0 ? 9 : 0) | (ctx->mbx == ctx->t.pic_width_in_mbs - 1) << 2 | (ctx->mby == 0 ? 14 : 0);
 		int filter_edges = 4 | 3 & ~unavail16x16;
 		mbA = mb - 1;
-		mbB = mbA - ctx->t.pic_width_in_mbs;
+		mbB = mb - ctx->mb_offB;
 		mbC = mbB + 1;
 		mbD = mbB - 1;
 		int decoded = ctx->CurrMbAddr - ctx->t.first_mb_in_slice;
@@ -2166,14 +2199,13 @@ static noinline void CAFUNC(parse_slice_data)
 				filter_edges &= ~(ctx->t.disable_deblocking_filter_idc >> 1); // impacts only bit 0
 			}
 			if (decoded == ctx->t.pic_width_in_mbs + 1) { // D becomes available
-				int offD_int32 = ((ctx->t.pic_width_in_mbs + 2) * (int)sizeof(*mb)) >> 2;
+				int offD_int32 = (ctx->mb_offB + 1) * ((int)sizeof(*mb) >> 2);
 				ctx->mvs_D[0] = 15 - offD_int32;
 			} else { // D is unavailable
 				mbD = &unavail_mb;
 				unavail16x16 |= 8;
 				if (decoded == ctx->t.pic_width_in_mbs) { // B becomes available
 					int offB_int8 = -(int)sizeof(*mbc); // B is the next entry in the ring
-					int offB_int32 = ((ctx->t.pic_width_in_mbs + 1) * (int)sizeof(*mb)) >> 2;
 					ctx->B4x4_int8[0] = 10 - offB_int8;
 					ctx->B4x4_int8[1] = 11 - offB_int8;
 					ctx->B4x4_int8[4] = 14 - offB_int8;
@@ -2182,16 +2214,7 @@ static noinline void CAFUNC(parse_slice_data)
 					ctx->absMvd_B[1] = 22 - offB_int8;
 					ctx->absMvd_B[4] = 28 - offB_int8;
 					ctx->absMvd_B[5] = 30 - offB_int8;
-					ctx->mvs_B[0] = 10 - offB_int32;
-					ctx->mvs_B[1] = 11 - offB_int32;
-					ctx->mvs_B[4] = 14 - offB_int32;
-					ctx->mvs_B[5] = 15 - offB_int32;
-					ctx->mvs_C[0] = 11 - offB_int32;
-					ctx->mvs_C[1] = 14 - offB_int32;
-					ctx->mvs_C[4] = 15 - offB_int32;
-					ctx->mvs_D[1] = 10 - offB_int32;
-					ctx->mvs_D[4] = 11 - offB_int32;
-					ctx->mvs_D[5] = 14 - offB_int32;
+					locate_mvs_above(ctx);
 					if (ctx->t.ChromaArrayType == 1) {
 						ctx->BCbCr_int8[0] = 2 - offB_int8;
 						ctx->BCbCr_int8[1] = 3 - offB_int8;
@@ -2208,7 +2231,7 @@ static noinline void CAFUNC(parse_slice_data)
 					unavail16x16 |= 2;
 					filter_edges &= ~ctx->t.disable_deblocking_filter_idc; // impacts only bit 1
 					if (decoded == ctx->t.pic_width_in_mbs - 1) { // C becomes available
-						int offC_int32 = (ctx->t.pic_width_in_mbs * (int)sizeof(*mb)) >> 2;
+						int offC_int32 = (ctx->mb_offB - 1) * ((int)sizeof(*mb) >> 2);
 						ctx->mvs_C[5] = 10 - offC_int32;
 					} else { // C is unavailable
 						mbC = &unavail_mb;
@@ -2285,12 +2308,12 @@ static noinline void CAFUNC(parse_slice_data)
 		// then point to the next macroblock
 		if (!ctx->row_samples[0] && ctx->CurrMbAddr - ctx->t.pic_width_in_mbs == ctx->t.next_deblock_addr) {
 			ctx->t.next_deblock_addr += 1;
-			mb -= ctx->t.pic_width_in_mbs + 1;
+			mb -= ctx->mb_offB;
 			ctx->samples_mb[0] -= ctx->t.stride[0] * 16;
 			ctx->samples_mb[1] -= ctx->t.stride[1] * ctx->t.mb_height_C;
 			ctx->samples_mb[2] -= ctx->t.stride[1] * ctx->t.mb_height_C;
 			deblock_mb(ctx);
-			mb += ctx->t.pic_width_in_mbs + 2;
+			mb += ctx->mb_offB + 1;
 			ctx->samples_mb[0] += ctx->t.stride[0] * 16 + ctx->t.mbw_Y;
 			ctx->samples_mb[1] += ctx->t.stride[1] * ctx->t.mb_height_C + ctx->t.mbw_C;
 			ctx->samples_mb[2] += ctx->t.stride[1] * ctx->t.mb_height_C + ctx->t.mbw_C;
@@ -2305,17 +2328,15 @@ static noinline void CAFUNC(parse_slice_data)
 		ctx->mbCol++;
 		ctx->mb_offset++;
 		if (ctx->mbx >= ctx->t.pic_width_in_mbs) {
-			mb++; // skip the empty macroblock at the edge
-			ctx->mb_offset++;
+			ctx->mb_offset++; // skip the empty macroblock at the edge
 			if (ctx->row_samples[0])
 				end_row_samples(ctx, ctx->currPic);
-			if (ctx->mb_window_row >= 0 && ++ctx->mb_window_row == MB_WINDOW_ROWS)
-				slide_mb_window(ctx);
 			*mbc = unavail_mbc;
 			advance_mbc(ctx);
 			ctx->mbCol++;
 			ctx->mby++;
 			ctx->mbx = 0;
+			next_mb_row(ctx);
 			locate_samples(ctx, ctx->currPic);
 			if (ctx->t.next_deblock_idc >= 0) {
 				publish_frame_progress(ctx->d, ctx->t.next_deblock_idc,

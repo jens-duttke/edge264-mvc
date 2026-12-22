@@ -564,8 +564,8 @@ typedef struct Edge264MvcContext {
 	const Edge264MvcMacroblock * _mbD; // backup storage for macro mbD
 	const Edge264MvcMacroblock *mbCol;
 	int32_t mb_offset; // offset of mb from t.mb_buffer in the array of the frame, for claims and col_buffer
-	int32_t mb_window_row; // row of mb in the window of macroblocks, or -1 when mb is in the array of the frame
-	Edge264MvcMacroblock *mb_base; // t.mb_buffer, or where it would be for the rows in the window
+	Edge264MvcMacroblock *mb_window; // ring of the last MB_WINDOW_ROWS macroblock rows (see open_mb_window), or NULL when mb is in the array of the frame
+	int32_t mb_offB; // from a macroblock of the current row to its neighbour B, pic_width_in_mbs + 1 but in the first row of the ring
 	uint8_t *row_samples[2]; // samples of the even and odd macroblock rows (see open_row_samples), or NULL when decoding in the frame
 	int32_t row_samples_C; // offset of chroma from luma there
 	int32_t fetched[2][64]; // reference rows prefetched for each list in columns of 64 bytes, see prefetch_reference

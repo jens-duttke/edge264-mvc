@@ -37,6 +37,7 @@ Measured on an 8-core / 16-thread laptop CPU, by running the old and new build s
 | Decode in a window of the last three rows of macroblocks per worker, which stays in the L2 cache (`open_mb_window`), instead of the array of the picture, and leave in the picture only what direct prediction may read of it later, 32 instead of 192 bytes per macroblock (`Edge264MvcColMb`) | 8% to 14% less time with 16 threads, 2% less single-threaded on 2D video |
 | Decode and deblock the samples in two rows per worker as well, and write them to the picture once they are final, with stores that bypass the caches (`open_row_samples`, on x86), instead of reading every cache line of the picture before writing it | 6% to 13% less time with 16 threads, 6% less single-threaded on 4K |
 | Hold each CABAC context along with its four LPS ranges, and the range always normalized, so that a bin needs a single table lookup before its arithmetic, and choose between MPS and LPS without a branch (`cabac_next`) | 2% to 3% less time single-threaded on MVC and 1080p, 4% less with 16 threads on 480p and 720p |
+| Prefetch reference samples 128 bytes ahead, and each row of them once per 64 bytes rather than for every block (`prefetch_reference`) | 3% to 6% less time single-threaded, up to 5% less with 16 threads |
 
 ## MVC / stereo correctness
 

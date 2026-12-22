@@ -568,7 +568,11 @@ typedef struct Edge264MvcContext {
 	Edge264MvcMacroblock *mb_base; // t.mb_buffer, or where it would be for the rows in the window
 	uint8_t *row_samples[2]; // samples of the even and odd macroblock rows (see open_row_samples), or NULL when decoding in the frame
 	int32_t row_samples_C; // offset of chroma from luma there
+	int32_t fetched[2][64]; // reference rows prefetched for each list in columns of 64 bytes, see prefetch_reference
 	int32_t out_Y, out_C; // first lines of them not in the frame yet
+	Edge264MvcColMb *col_base; // t.col_buffer, or where it would start for the row in row_cols
+	Edge264MvcColMb *row_cols; // Edge264MvcColMb of the current row, written to the frame with row_samples
+	int32_t row_cols_start; // first macroblock of the row to write
 	Edge264MvcMacroblock mbCol_cross __attribute__((aligned(64))); // colocated values gathered from another picture structure (see colocated_cross)
 
 	// MBAFF frames (see parse_slice_data_mbaff): the macroblock is decoded in

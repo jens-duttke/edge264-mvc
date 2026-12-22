@@ -153,6 +153,7 @@ static noinline void open_row_samples(Edge264MvcContext *c, int slot, int currPi
 	Edge264MvcDecoder *dec = c->d;
 	c->row_samples[0] = c->row_samples[1] = NULL;
 	size_t sY = c->t.stride[0], sC = c->t.stride[1];
+	c->col_base = c->t.col_buffer;
 	uint8_t *pic = c->t.samples_buffers[currPic];
 	if (!STREAM_ROWS || c->mb_window_row < 0 || (((uintptr_t)pic | c->t.plane_size_Y) & 15) || ((sY | sC) & 15))
 		return;
@@ -161,7 +162,8 @@ static noinline void open_row_samples(Edge264MvcContext *c, int slot, int currPi
 	if (dec->row_samples_sizes[slot] < size) {
 		if (dec->row_samples_allocs[slot])
 			aligned_free(dec->row_samples_allocs[slot]);
-		dec->row_samples_allocs[slot] = aligned_malloc(64, size * 2);
+		// (a row of Edge264MvcColMb takes 2 bytes per column of samples)
+		dec->row_samples_allocs[slot] = aligned_malloc(64, size * 2 + ((sY * 2 + 63) & -64));
 		dec->row_samples_sizes[slot] = dec->row_samples_allocs[slot] ? size : 0;
 		if (!dec->row_samples_allocs[slot]) // decode in the frame
 			return;
@@ -188,6 +190,11 @@ static noinline void open_row_samples(Edge264MvcContext *c, int slot, int currPi
 		memcpy(chroma + l * sC + c->t.stride_Cr, src_C + l * sC + c->t.stride_Cr, x * c->t.mbw_C);
 	}
 	c->out_Y = y * 16 - (filter ? 3 : 0);
+	if (c->t.col_buffer) {
+		c->row_cols = (Edge264MvcColMb *)((uint8_t *)dec->row_samples_allocs[slot] + size * 2);
+		c->row_cols_start = x;
+		c->col_base = c->row_cols - y * (width + 1);
+	}
 	c->out_C = c->t.ChromaArrayType == 0 ? INT_MAX : // the frame already has the values of monochrome
 		y * hC - (filter ? (c->t.ChromaArrayType == 3 ? 3 : 1) : 0);
 }
@@ -244,6 +251,17 @@ static void write_row_samples(Edge264MvcContext *c, int currPic, int y, int end_
 	}
 }
 
+// Writes the Edge264MvcColMb of row y up to macroblock end.
+static void write_row_cols(Edge264MvcContext *c, int y, int end) {
+	if (!c->t.col_buffer)
+		return;
+	int x = c->row_cols_start;
+	stream_samples((uint8_t *)(c->t.col_buffer + y * (c->t.pic_width_in_mbs + 1) + x), (uint8_t *)(c->row_cols + x),
+		(end - x) * sizeof(Edge264MvcColMb), c->t.plane_size_Y >= STREAM_MIN_SIZE);
+	c->row_cols_start = 0;
+	c->col_base -= c->t.pic_width_in_mbs + 1;
+}
+
 // Copies the last lines of row y - 1 to the guard of row y.
 static void copy_row_guard(Edge264MvcContext *c, int y, int lines) {
 	size_t sY = c->t.stride[0], sC = c->t.stride[1];
@@ -279,6 +297,7 @@ static noinline void end_row_samples(Edge264MvcContext *c, int currPic) {
 	c->mby = y;
 	if (c->t.disable_deblocking_filter_idc == 1)
 		write_row_samples(c, currPic, y, y * 16 + 16, (y + 1) * c->t.mb_height_C);
+	write_row_cols(c, y, c->t.pic_width_in_mbs);
 	#if STREAM_ROWS
 		_mm_sfence(); // before publishing the lines
 	#endif
@@ -293,6 +312,8 @@ static noinline void close_row_samples(Edge264MvcContext *c, int currPic, int da
 	int end = c->CurrMbAddr, width = c->t.pic_width_in_mbs, hC = c->t.mb_height_C;
 	if (end > (int)c->t.first_mb_in_slice) {
 		int y = (end - 1) / width, x = end - y * width; // last row, and its length
+		if (x < width)
+			write_row_cols(c, y, x);
 		if (!damaged) {
 			deblock_row_above(c, currPic, y);
 			deblock_range(c, currPic, c->t.next_deblock_addr, end);
@@ -322,4 +343,5 @@ static noinline void close_row_samples(Edge264MvcContext *c, int currPic, int da
 		#endif
 	}
 	c->row_samples[0] = c->row_samples[1] = NULL;
+	c->col_base = c->t.col_buffer;
 }

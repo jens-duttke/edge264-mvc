@@ -1232,6 +1232,46 @@ static noinline void decode_inter_wide(Edge264MvcContext *ctx, int i4x4, int x, 
 
 
 /**
+ * Prefetches the reference samples of a block, and those of the macroblocks
+ * AHEAD bytes further right, which likely move alike, so that they are in cache
+ * when decoded rather than when about to be read.
+ *
+ * As a column of 64 bytes serves several macroblocks, whose blocks mostly read
+ * the same rows of it, fetched remembers the rows prefetched last in each
+ * column (reference << 16 | first row), to do each once.
+ */
+#define PREFETCH_AHEAD 128
+#define PREFETCH_ROWS 25
+static always_inline void prefetch_reference(Edge264MvcContext *ctx, int i, int h, int refPic, int x, int y, int w, const uint8_t *src_Y, size_t sstride_Y, const uint8_t *src_C, size_t sstride_C, int c422) {
+	int32_t *fetched = ctx->fetched[i >> 4];
+	int32_t rows = (refPic << 16) + y - 2;
+	unsigned slack = PREFETCH_ROWS - (h + 5);
+	if ((unsigned)(rows - fetched[((x - 2) >> 6) & 63]) > slack || (unsigned)(rows - fetched[((x + w + 2) >> 6) & 63]) > slack) {
+		for (int l = (h << c422) + 1; l >= 0; l--) {
+			__builtin_prefetch(src_C + l * sstride_C, 0, 1);
+			__builtin_prefetch(src_C + l * sstride_C + 16, 0, 1);
+		}
+		for (int l = -2; l < h + 3; l++) {
+			__builtin_prefetch(src_Y + l * (ssize_t)sstride_Y - 2, 0, 1);
+			__builtin_prefetch(src_Y + l * (ssize_t)sstride_Y + 21, 0, 1);
+		}
+	}
+	if ((i & 15) == 0) {
+		int32_t *ahead = &fetched[((x + PREFETCH_AHEAD) >> 6) & 63];
+		if ((unsigned)(rows - *ahead) > PREFETCH_ROWS - 21) {
+			int above = (PREFETCH_ROWS - 21) / 2;
+			*ahead = rows - above;
+			const uint8_t *p = src_Y - (2 + above) * (ssize_t)sstride_Y + PREFETCH_AHEAD;
+			for (int l = 0; l < PREFETCH_ROWS; l++, p += sstride_Y)
+				__builtin_prefetch(p, 0, 1);
+			p = src_C - above * (ssize_t)sstride_C + PREFETCH_AHEAD / 2;
+			for (int l = 0; l < (16 << c422) + 2 + above * 2; l++, p += sstride_C)
+				__builtin_prefetch(p, 0, 1);
+		}
+	}
+}
+
+/**
  * Decode a single Inter block, fetching refIdx and mv at the given index in
  * memory, then computing the samples for the three color planes.
  * 
@@ -1285,29 +1325,7 @@ static void noinline decode_inter(Edge264MvcContext *ctx, int i, int w, int h) {
 	size_t sstride_C = ctx->t.stride[1] >> 1;
 	// print_header(ctx->d, "<k></k><v>CurrMbAddr=%d, i=%d, w=%d, h=%d, x=%d, y=%d, idx=%d, pic=%d</v>\n", ctx->CurrMbAddr, i, w, h, x, y, mb->refIdx[i8x8], mb->refPic[i8x8]);
 	
-	// prefetch source data into L3 cache
-	const uint8_t *pref_C = src_C;
-	for (int y = (h << c422) + 1; y-- > 0; pref_C += sstride_C) {
-		__builtin_prefetch(pref_C, 0, 1);
-		__builtin_prefetch(pref_C + 16, 0, 1);
-	}
-	const uint8_t *pref_Y = src_Y - sstride_Y * 2 - 2;
-	for (int y = h + 5; y-- > 0; pref_Y += sstride_Y) {
-		__builtin_prefetch(pref_Y, 0, 1);
-		__builtin_prefetch(pref_Y + 23, 0, 1);
-	}
-	
-	// For the first partition of a macroblock, also prefetch the reference rows
-	// of the macroblocks 128 bytes further right, which likely move alike, so
-	// that they are in cache when decoded rather than when about to be read.
-	if (i == 0) {
-		const uint8_t *ahead_Y = src_Y - sstride_Y * 2 + 128;
-		for (int y = 21; y-- > 0; ahead_Y += sstride_Y)
-			__builtin_prefetch(ahead_Y, 0, 1);
-		const uint8_t *ahead_C = src_C + 64;
-		for (int y = 18; y-- > 0; ahead_C += sstride_C)
-			__builtin_prefetch(ahead_C, 0, 1);
-	}
+	prefetch_reference(ctx, i, h, refPic, xInt_Y, yInt_Y, w, src_Y, sstride_Y, src_C, sstride_C, c422);
 	
 	// prediction coeffs {wY, oY, logWD_Y, logWD_C, wCb, wCr, oCb, oCr}
 	i16x8 wod = {pack_w(0, 1), 0, 0, 0, pack_w(0, 1), pack_w(0, 1), 0, 0}; // no_weight

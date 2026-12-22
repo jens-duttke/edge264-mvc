@@ -1076,6 +1076,7 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 	c.log_arg = c.d->log_arg;
 	c.log_indent = c.d->n_threads ? "  " : "    ";
 	c.log_pos = 0;
+	memset(c.fetched, -1, sizeof(c.fetched));
 	if (c.thread_id >= 0)
 		pthread_mutex_lock(&c.d->lock);
 	int chain = -1; // slice of the same picture to decode next, see the end of the loop
@@ -1193,6 +1194,7 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		c.mb_base = c.t.mb_buffer;
 		c.mb_window_row = -1;
 		c.row_samples[0] = c.row_samples[1] = NULL;
+		c.col_base = c.t.col_buffer;
 		if (in_turn && c.t.compact_col) {
 			open_mb_window(&c, slot);
 			open_row_samples(&c, slot, currPic);

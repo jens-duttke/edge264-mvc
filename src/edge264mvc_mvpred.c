@@ -298,7 +298,7 @@ static inline void decode_inter_16x8_bottom(Edge264MvcContext *ctx, i16x8 mvd, i
  */
 static always_inline void store_colocated(Edge264MvcContext *ctx) {
 	static const i32x4 lane1 = {0, -1, 0, 0}, lane23 = {0, 0, -1, -1}, lane3 = {0, 0, 0, -1};
-	Edge264MvcColMb *col = ctx->t.col_buffer + ctx->mb_offset;
+	Edge264MvcColMb *col = ctx->col_base + ctx->mb_offset;
 	i16x8 mvs = ifelse_mask(lane23, ifelse_mask(lane3, mb->mvs_v[3], mb->mvs_v[2]), ifelse_mask(lane1, mb->mvs_v[1], mb->mvs_v[0]));
 	i8x16 refIdx = (i32x4){mb->refIdx_s[0]};
 	i8x16 refPic = (i32x4){mb->refPic_s[0]};

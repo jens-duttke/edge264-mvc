@@ -566,6 +566,9 @@ typedef struct Edge264MvcContext {
 	int32_t mb_offset; // offset of mb from t.mb_buffer in the array of the frame, for claims and col_buffer
 	int32_t mb_window_row; // row of mb in the window of macroblocks, or -1 when mb is in the array of the frame
 	Edge264MvcMacroblock *mb_base; // t.mb_buffer, or where it would be for the rows in the window
+	uint8_t *row_samples[2]; // samples of the even and odd macroblock rows (see open_row_samples), or NULL when decoding in the frame
+	int32_t row_samples_C; // offset of chroma from luma there
+	int32_t out_Y, out_C; // first lines of them not in the frame yet
 	Edge264MvcMacroblock mbCol_cross __attribute__((aligned(64))); // colocated values gathered from another picture structure (see colocated_cross)
 
 	// MBAFF frames (see parse_slice_data_mbaff): the macroblock is decoded in
@@ -721,6 +724,8 @@ struct Edge264MvcDecoder {
 	FrameMask stale_frames; // frames of a previous frame format held by the caller, freed when released
 	void *mb_window_allocs[MAX_THREADS + 1]; // per worker (thread_id + 1), see mb_window
 	int32_t mb_window_widths[MAX_THREADS + 1];
+	void *row_samples_allocs[MAX_THREADS + 1]; // per worker (thread_id + 1), see open_row_samples
+	size_t row_samples_sizes[MAX_THREADS + 1]; // of each of both buffers
 	void *mbc_ring_allocs[MAX_THREADS + 1]; // per worker (thread_id + 1), see Edge264MvcMbCache
 	int32_t mbc_ring_sizes[MAX_THREADS + 1];
 	uint8_t *spec_rows_allocs[MAX_THREADS + 1]; // per worker, see spec_rows

@@ -2015,16 +2015,6 @@ static noinline int fmo_neighbours(Edge264MvcContext *ctx) {
 	return !availA | !availB << 1 | !availC << 2 | !availD << 3;
 }
 
-// Moves the last two rows of a full window to its start (see open_mb_window).
-static noinline void slide_mb_window(Edge264MvcContext *ctx) {
-	int stride = ctx->t.pic_width_in_mbs + 1, rows = MB_WINDOW_ROWS - 2;
-	Edge264MvcMacroblock *start = ctx->_mb - MB_WINDOW_ROWS * stride;
-	memcpy(start, start + rows * stride, 2 * stride * sizeof(*start));
-	ctx->_mb -= rows * stride;
-	ctx->mb_base -= rows * stride;
-	ctx->mb_window_row = 2;
-}
-
 /**
  * Moves to the next macroblock of the slice group (8.2.2 nextMbAddress), or
  * returns 0 at the end of the group. The pointers that parse_slice_data moves
@@ -2102,12 +2092,12 @@ static noinline void CAFUNC(parse_slice_data)
 		// cache line waited for it to be read, so fetch the rows of the next 64
 		// bytes of samples into L2 whenever a macroblock starts 64 bytes of them
 		// (every 4 macroblocks for 8-bit luma, 8 for chroma)
-		if (!(ctx->mbx * ctx->t.mbw_Y & 63)) {
+		if (!ctx->row_samples[0] && !(ctx->mbx * ctx->t.mbw_Y & 63)) {
 			const char *p = (const char *)ctx->samples_mb[0] + 64;
 			for (int y = 0; y < 16; y++)
 				__builtin_prefetch(p + y * ctx->t.stride[0], 1, 2);
 		}
-		if (!(ctx->mbx * ctx->t.mbw_C & 63)) {
+		if (!ctx->row_samples[0] && !(ctx->mbx * ctx->t.mbw_C & 63)) {
 			const char *p = (const char *)ctx->samples_mb[1] + 64;
 			for (int y = 0; y < ctx->t.mb_height_C; y++) {
 				__builtin_prefetch(p + y * ctx->t.stride[1], 1, 2);
@@ -2291,8 +2281,9 @@ static noinline void CAFUNC(parse_slice_data)
 		}
 		advance_mbc(ctx);
 		
-		// deblock mbB while in cache, then point to the next macroblock
-		if (ctx->CurrMbAddr - ctx->t.pic_width_in_mbs == ctx->t.next_deblock_addr) {
+		// deblock mbB while in cache (or its whole row at once in end_row_samples),
+		// then point to the next macroblock
+		if (!ctx->row_samples[0] && ctx->CurrMbAddr - ctx->t.pic_width_in_mbs == ctx->t.next_deblock_addr) {
 			ctx->t.next_deblock_addr += 1;
 			mb -= ctx->t.pic_width_in_mbs + 1;
 			ctx->samples_mb[0] -= ctx->t.stride[0] * 16;
@@ -2316,6 +2307,8 @@ static noinline void CAFUNC(parse_slice_data)
 		if (ctx->mbx >= ctx->t.pic_width_in_mbs) {
 			mb++; // skip the empty macroblock at the edge
 			ctx->mb_offset++;
+			if (ctx->row_samples[0])
+				end_row_samples(ctx, ctx->currPic);
 			if (ctx->mb_window_row >= 0 && ++ctx->mb_window_row == MB_WINDOW_ROWS)
 				slide_mb_window(ctx);
 			*mbc = unavail_mbc;
@@ -2323,9 +2316,7 @@ static noinline void CAFUNC(parse_slice_data)
 			ctx->mbCol++;
 			ctx->mby++;
 			ctx->mbx = 0;
-			ctx->samples_mb[0] += ctx->t.stride[0] * 16 - ctx->t.pic_width_in_mbs * ctx->t.mbw_Y;
-			ctx->samples_mb[1] += ctx->t.stride[1] * ctx->t.mb_height_C - ctx->t.pic_width_in_mbs * ctx->t.mbw_C;
-			ctx->samples_mb[2] += ctx->t.stride[1] * ctx->t.mb_height_C - ctx->t.pic_width_in_mbs * ctx->t.mbw_C;
+			locate_samples(ctx, ctx->currPic);
 			if (ctx->t.next_deblock_idc >= 0) {
 				publish_frame_progress(ctx->d, ctx->t.next_deblock_idc,
 					(ctx->t.disable_deblocking_filter_idc != 1) ? ctx->t.next_deblock_addr : ctx->CurrMbAddr);

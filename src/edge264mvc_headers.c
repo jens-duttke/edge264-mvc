@@ -6,6 +6,7 @@ static void ack_mb_bound(Edge264MvcDecoder *dec, int task_id, int pic);
 #include "edge264mvc_bitstream.c"
 #include "edge264mvc_hbd.c"
 #include "edge264mvc_deblock.c"
+#include "edge264mvc_window.c"
 #include "edge264mvc_inter.c"
 #include "edge264mvc_intra.c"
 #include "edge264mvc_mvpred.c"
@@ -516,9 +517,7 @@ static void initialize_context(Edge264MvcContext *ctx, int currPic)
 	ctx->deblock_offB = ctx->t.pic_width_in_mbs + 1;
 	ctx->mby = (unsigned)ctx->t.first_mb_in_slice / (unsigned)ctx->t.pic_width_in_mbs;
 	ctx->mbx = (unsigned)ctx->t.first_mb_in_slice % (unsigned)ctx->t.pic_width_in_mbs;
-	ctx->samples_mb[0] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_Y + ctx->mby * ctx->t.stride[0] * 16;
-	ctx->samples_mb[1] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_C + ctx->mby * ctx->t.stride[1] * ctx->t.mb_height_C + PLANE_C(&ctx->t, currPic);
-	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
+	locate_samples(ctx, currPic);
 	int mb_offset = ctx->mbx + ctx->mby * (ctx->t.pic_width_in_mbs + 1);
 	ctx->mb_offset = mb_offset;
 	ctx->mbCol = ctx->t.mb_buffer + mb_offset;
@@ -670,9 +669,7 @@ static void recover_slice(Edge264MvcContext *ctx, int currPic, int keep_mb) {
 	// mark all previous mbs as erroneous and assign them an error probability
 	ctx->mby = (unsigned)ctx->t.first_mb_in_slice / (unsigned)ctx->t.pic_width_in_mbs;
 	ctx->mbx = (unsigned)ctx->t.first_mb_in_slice % (unsigned)ctx->t.pic_width_in_mbs;
-	ctx->samples_mb[0] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_Y + ctx->mby * ctx->t.stride[0] * 16;
-	ctx->samples_mb[1] = ctx->t.samples_buffers[currPic] + ctx->mbx * ctx->t.mbw_C + ctx->mby * ctx->t.stride[1] * ctx->t.mb_height_C + PLANE_C(&ctx->t, currPic);
-	ctx->samples_mb[2] = ctx->samples_mb[1] + ctx->t.stride_Cr;
+	locate_samples(ctx, currPic);
 	int mb_offset = ctx->mbx + ctx->mby * (ctx->t.pic_width_in_mbs + 1);
 	ctx->mb_offset = mb_offset;
 	ctx->_mb = ctx->t.mb_buffer + mb_offset;
@@ -869,35 +866,6 @@ static void recover_slice(Edge264MvcContext *ctx, int currPic, int keep_mb) {
 
 
 /**
- * Deblock the macroblocks [from, to) of frame currPic in raster order.
- */
-static void deblock_range(Edge264MvcContext *c, int currPic, int from, int to) {
-	if ((unsigned)from >= (unsigned)to)
-		return;
-	c->mby = (unsigned)from / (unsigned)c->t.pic_width_in_mbs;
-	c->mbx = (unsigned)from % (unsigned)c->t.pic_width_in_mbs;
-	c->samples_mb[0] = c->t.samples_buffers[currPic] + c->mbx * c->t.mbw_Y + c->mby * c->t.stride[0] * 16;
-	c->samples_mb[1] = c->t.samples_buffers[currPic] + c->mbx * c->t.mbw_C + c->mby * c->t.stride[1] * c->t.mb_height_C + PLANE_C(&c->t, currPic);
-	c->samples_mb[2] = c->samples_mb[1] + c->t.stride_Cr;
-	c->_mb = c->mb_base + c->mbx + c->mby * (c->t.pic_width_in_mbs + 1);
-	for (int addr = from; addr < to; addr++) {
-		deblock_mb(c);
-		c->_mb++;
-		c->mbx++;
-		c->samples_mb[0] += c->t.mbw_Y;
-		c->samples_mb[1] += c->t.mbw_C;
-		c->samples_mb[2] += c->t.mbw_C;
-		if (c->mbx >= c->t.pic_width_in_mbs) {
-			c->_mb++;
-			c->mbx = 0;
-			c->samples_mb[0] += c->t.stride[0] * 16 - c->t.pic_width_in_mbs * c->t.mbw_Y;
-			c->samples_mb[1] += c->t.stride[1] * c->t.mb_height_C - c->t.pic_width_in_mbs * c->t.mbw_C;
-			c->samples_mb[2] += c->t.stride[1] * c->t.mb_height_C - c->t.pic_width_in_mbs * c->t.mbw_C;
-		}
-	}
-}
-
-/**
  * Deblock the macroblocks of a concealed frame picture from its deblocking
  * frontier on, once conceal_frame filled the missing ones (lock held, nothing
  * writes the picture). A slice after a missing one is decoded but not
@@ -946,6 +914,7 @@ static void deblock_concealed(Edge264MvcDecoder *dec, int pic, int from) {
 	c.t.samples_buffers[pic] = dec->samples_buffers[pic];
 	c.deblock_offB = width + 1;
 	c.mb_base = m;
+	c.row_samples[0] = c.row_samples[1] = NULL;
 	deblock_range(&c, pic, from, total);
 }
 
@@ -1095,64 +1064,6 @@ static int spec_rows(Edge264MvcContext *c, int slot, int restore) {
 
 
 /**
- * The window of macroblocks of a worker holds the last rows of the slice it
- * decodes, with the same layout as the macroblock array of a frame (a row of
- * width + 1 macroblocks, the last one unavailable), so that the neighbours are
- * at the same offsets in both. mb_base is where the array would start for the
- * offsets of these rows. It holds MB_WINDOW_ROWS rows after one of guard (see
- * alloc_frame), and once it is full the last two rows go back to its start, as
- * deblocking a row (a row behind decoding) reads the one above it.
- *
- * It suits a slice that deblocks its macroblocks while decoding them. The
- * macroblocks around its ends go through the array of the frame: those above
- * and left of the first one are copied from there, for deblocking, and the last
- * ones are copied there for the next slice (store_mb_window).
- */
-static void open_mb_window(Edge264MvcContext *c, int slot) {
-	Edge264MvcDecoder *dec = c->d;
-	int stride = c->t.pic_width_in_mbs + 1, guard = stride + 1;
-	c->mb_base = c->t.mb_buffer;
-	c->mb_window_row = -1;
-	if (dec->mb_window_widths[slot] != stride) {
-		if (dec->mb_window_allocs[slot])
-			aligned_free(dec->mb_window_allocs[slot]);
-		int n = guard + MB_WINDOW_ROWS * stride;
-		Edge264MvcMacroblock *w = dec->mb_window_allocs[slot] = aligned_malloc(64, n * sizeof(*w));
-		dec->mb_window_widths[slot] = w ? stride : 0;
-		if (!w) // decode in the array of the frame
-			return;
-		for (int i = 0; i < n; i++)
-			w[i] = unavail_mb;
-	}
-	int first = c->t.first_mb_in_slice, width = stride - 1;
-	int x = (unsigned)first % (unsigned)width, y = (unsigned)first / (unsigned)width;
-	c->mb_window_row = 1;
-	c->mb_base = (Edge264MvcMacroblock *)dec->mb_window_allocs[slot] + guard - (y - 1) * stride;
-	if (c->t.disable_deblocking_filter_idc == 0) {
-		if (y > 0)
-			memcpy(c->mb_base + (y - 1) * stride + x, c->t.mb_buffer + (y - 1) * stride + x, (width - x) * sizeof(*c->_mb));
-		if (x > 0)
-			memcpy(c->mb_base + y * stride, c->t.mb_buffer + y * stride, x * sizeof(*c->_mb));
-	}
-}
-
-// Copies the macroblocks [from, to) of the window to the array of the frame,
-// and continues there.
-static void store_mb_window(Edge264MvcContext *c, int from, int to) {
-	int width = c->t.pic_width_in_mbs;
-	for (int addr = from; addr < to;) {
-		int n = min(width - addr % width, to - addr);
-		int off = addr % width + addr / width * (width + 1);
-		memcpy(c->t.mb_buffer + off, c->mb_base + off, n * sizeof(*c->_mb));
-		addr += n;
-	}
-	c->mb_base = c->t.mb_buffer;
-	c->mb_window_row = -1;
-}
-
-
-
-/**
  * This function is the entry point for worker threads, where they consume
  * tasks continuously until stopped by the parent process.
  */
@@ -1281,8 +1192,11 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		// pictures needs more of them than an Edge264MvcColMb.
 		c.mb_base = c.t.mb_buffer;
 		c.mb_window_row = -1;
-		if (in_turn && c.t.compact_col)
+		c.row_samples[0] = c.row_samples[1] = NULL;
+		if (in_turn && c.t.compact_col) {
 			open_mb_window(&c, slot);
+			open_row_samples(&c, slot, currPic);
+		}
 		initialize_context(&c, currPic);
 		
 		// call the function containing the macroblock decoding loop
@@ -1372,7 +1286,9 @@ void *ADD_VARIANT(worker_loop)(void *arg) {
 		// above those not deblocked yet.
 		if (c.mb_window_row >= 0) {
 			int from = max(ret == 0 ? end_mb - width : min(c.t.next_deblock_addr, keep_mb) - width, (int)c.t.first_mb_in_slice);
-			if (ret == 0) {
+			if (c.row_samples[0]) {
+				close_row_samples(&c, currPic, ret != 0);
+			} else if (ret == 0) {
 				deblock_range(&c, currPic, c.t.next_deblock_addr, end_mb);
 				c.t.next_deblock_addr = end_mb;
 			}

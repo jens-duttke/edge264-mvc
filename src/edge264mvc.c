@@ -373,6 +373,8 @@ static void free_decoder(Edge264MvcDecoder **pdec) {
 		for (int i = 0; i < MAX_THREADS + 1; i++) {
 			if (dec->mb_window_allocs[i])
 				aligned_free(dec->mb_window_allocs[i]);
+			if (dec->row_samples_allocs[i])
+				aligned_free(dec->row_samples_allocs[i]);
 			free(dec->mbc_ring_allocs[i]);
 			free(dec->spec_rows_allocs[i]);
 		}

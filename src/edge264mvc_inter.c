@@ -25,8 +25,9 @@ static noinline void wait_frame_progress(Edge264MvcContext *ctx, int pic, int32_
 	}
 	// When it comes to sleeping, ask to be woken two rows beyond what we need,
 	// so that a task decoding faster than its reference does not sleep and
-	// wake at every row of it.
-	int32_t wake_addr = addr + 2 * ctx->t.pic_width_in_mbs;
+	// wake at every row of it. In pictures below 1080p, whose few rows bound how
+	// many of them decode at once, waiting longer than needed costs more than that.
+	int32_t wake_addr = addr + (ctx->t.pic_height_in_mbs < 60 ? 0 : 2) * ctx->t.pic_width_in_mbs;
 	pthread_mutex_lock(&dec->lock);
 	while (__atomic_load_n(&dec->next_deblock_addr[pic], __ATOMIC_ACQUIRE) < addr) {
 		// A slice started before its bound was known learns it here too, as the

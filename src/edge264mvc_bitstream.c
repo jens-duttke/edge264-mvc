@@ -201,56 +201,102 @@ static noinline int get_se16(Edge264MvcGetBits *gb, int lower, int upper) {
  *   However the bypass division trick is now unavailable on 32 bit machines,
  *   since renormalization will now leave 25~32 bits in offset, but the
  *   algorithm needs at least 29 to remain simple.
+ * _ Aligning range and offset on their most significant bit, with range always
+ *   normalized, and marking the end of the valid bits in offset with a
+ *   trailing set bit, as the caches of Exp-Golomb codes do. The states of all
+ *   contexts are held along with their 4 values of rangeTabLPS (see
+ *   cabac_next), so a bin needs a single load before the arithmetic, which is
+ *   independent of range. The choice between MPS and LPS is made of conditional
+ *   moves: the branch on the bin that follows is about as hard to predict, and
+ *   its misprediction no longer throws away the arithmetic of that bin.
+ *
+ * range has its 9 bits in 63..55, and offset has the bits compared with it at
+ * the same place, then the bits read ahead, then a set bit. offset is refilled
+ * whenever its lower 32 bits are zero, so that at least 23 bits follow the
+ * first 9, while a bin consumes at most 7.
  */
-static const uint8_t rangeTabLPS[64 * 4] = {
-	128, 176, 208, 240, 128, 167, 197, 227, 128, 158, 187, 216, 123, 150, 178, 205,
-	116, 142, 169, 195, 111, 135, 160, 185, 105, 128, 152, 175, 100, 122, 144, 166,
-	 95, 116, 137, 158,  90, 110, 130, 150,  85, 104, 123, 142,  81,  99, 117, 135,
-	 77,  94, 111, 128,  73,  89, 105, 122,  69,  85, 100, 116,  66,  80,  95, 110,
-	 62,  76,  90, 104,  59,  72,  86,  99,  56,  69,  81,  94,  53,  65,  77,  89,
-	 51,  62,  73,  85,  48,  59,  69,  80,  46,  56,  66,  76,  43,  53,  63,  72,
-	 41,  50,  59,  69,  39,  48,  56,  65,  37,  45,  54,  62,  35,  43,  51,  59,
-	 33,  41,  48,  56,  32,  39,  46,  53,  30,  37,  43,  50,  29,  35,  41,  48,
-	 27,  33,  39,  45,  26,  31,  37,  43,  24,  30,  35,  41,  23,  28,  33,  39,
-	 22,  27,  32,  37,  21,  26,  30,  35,  20,  24,  29,  33,  19,  23,  27,  31,
-	 18,  22,  26,  30,  17,  21,  25,  28,  16,  20,  23,  27,  15,  19,  22,  25,
-	 14,  18,  21,  24,  14,  17,  20,  23,  13,  16,  19,  22,  12,  15,  18,  21,
-	 12,  14,  17,  20,  11,  14,  16,  19,  11,  13,  15,  18,  10,  12,  15,  17,
-	 10,  12,  14,  16,   9,  11,  13,  15,   9,  11,  12,  14,   8,  10,  12,  14,
-	  8,   9,  11,  13,   7,   9,  11,  12,   7,   9,  10,  12,   7,   8,  10,  11,
-	  6,   8,   9,  11,   6,   7,   9,  10,   6,   7,   8,   9,   2,   2,   2,   2,
-};
-static const uint8_t transIdx[256] = {
-	  4,   5, 253, 252,   8,   9, 153, 152,  12,  13, 153, 152,  16,  17, 149, 148,
-	 20,  21, 149, 148,  24,  25, 149, 148,  28,  29, 145, 144,  32,  33, 145, 144,
-	 36,  37, 145, 144,  40,  41, 141, 140,  44,  45, 141, 140,  48,  49, 141, 140,
-	 52,  53, 137, 136,  56,  57, 137, 136,  60,  61, 133, 132,  64,  65, 133, 132,
-	 68,  69, 133, 132,  72,  73, 129, 128,  76,  77, 129, 128,  80,  81, 125, 124,
-	 84,  85, 121, 120,  88,  89, 121, 120,  92,  93, 121, 120,  96,  97, 117, 116,
-	100, 101, 117, 116, 104, 105, 113, 112, 108, 109, 109, 108, 112, 113, 109, 108,
-	116, 117, 105, 104, 120, 121, 105, 104, 124, 125, 101, 100, 128, 129,  97,  96,
-	132, 133,  97,  96, 136, 137,  93,  92, 140, 141,  89,  88, 144, 145,  89,  88,
-	148, 149,  85,  84, 152, 153,  85,  84, 156, 157,  77,  76, 160, 161,  77,  76,
-	164, 165,  73,  72, 168, 169,  73,  72, 172, 173,  65,  64, 176, 177,  65,  64,
-	180, 181,  61,  60, 184, 185,  61,  60, 188, 189,  53,  52, 192, 193,  53,  52,
-	196, 197,  49,  48, 200, 201,  45,  44, 204, 205,  45,  44, 208, 209,  37,  36,
-	212, 213,  37,  36, 216, 217,  33,  32, 220, 221,  29,  28, 224, 225,  25,  24,
-	228, 229,  21,  20, 232, 233,  17,  16, 236, 237,  17,  16, 240, 241,   9,   8,
-	244, 245,   9,   8, 248, 249,   5,   4, 248, 249,   1,   0, 252, 253,   0,   1,
+#define CABAC_RANGE_SHIFT 55
+#define CABAC_NEEDS_REFILL(offset) __builtin_expect(!(uint32_t)(offset), 0)
+
+/**
+ * A context is held in 64 bits:
+ * _ bits 0..6 are pStateIdx << 1 | !valMPS
+ * _ bits 31..62 are rangeTabLPS[pStateIdx] for qCodIRangeIdx from 3 to 0, such
+ *   that a left shift by qCodIRangeIdx * 8 aligns the value with range
+ * cabac_next gives its next value, from its 7 lower bits after an LPS, and from
+ * their complement to 255 after an MPS. The bin is then bit 0 of that index.
+ */
+static const uint64_t cabac_next[256] = {
+	0x4058687800000001, 0x4058687800000000, 0x4058687800000000, 0x4058687800000001,
+	0x4053e2f180000002, 0x4053e2f180000003, 0x404f5dec00000004, 0x404f5dec00000005,
+	0x404f5dec00000004, 0x404f5dec00000005, 0x3a4754e180000008, 0x3a4754e180000009,
+	0x3a4754e180000008, 0x3a4754e180000009, 0x37c3d05c8000000a, 0x37c3d05c8000000b,
+	0x34c04c578000000c, 0x34c04c578000000d, 0x323d48530000000e, 0x323d48530000000f,
+	0x2fba44cf00000010, 0x2fba44cf00000011, 0x2d37414b00000012, 0x2d37414b00000013,
+	0x2d37414b00000012, 0x2d37414b00000013, 0x28b1bac380000016, 0x28b1bac380000017,
+	0x28b1bac380000016, 0x28b1bac380000017, 0x26af37c000000018, 0x26af37c000000019,
+	0x24acb4bd0000001a, 0x24acb4bd0000001b, 0x24acb4bd0000001a, 0x24acb4bd0000001b,
+	0x21282fb70000001e, 0x21282fb70000001f, 0x21282fb70000001e, 0x21282fb70000001f,
+	0x1f262d3400000020, 0x1f262d3400000021, 0x1f262d3400000020, 0x1f262d3400000021,
+	0x1c22a8af00000024, 0x1c22a8af00000025, 0x1c22a8af00000024, 0x1c22a8af00000025,
+	0x1aa0a6ac80000026, 0x1aa0a6ac80000027, 0x1aa0a6ac80000026, 0x1aa0a6ac80000027,
+	0x181da2a80000002a, 0x181da2a80000002b, 0x181da2a80000002a, 0x181da2a80000002b,
+	0x171c21260000002c, 0x171c21260000002d, 0x171c21260000002c, 0x171c21260000002d,
+	0x159a9fa40000002e, 0x159a9fa40000002f, 0x14991da280000030, 0x14991da280000031,
+	0x14991da280000030, 0x14991da280000031, 0x13981c2080000032, 0x13981c2080000033,
+	0x12969b1f00000034, 0x12969b1f00000035, 0x12969b1f00000034, 0x12969b1f00000035,
+	0x1195999d80000036, 0x1195999d80000037, 0x1195999d80000036, 0x1195999d80000037,
+	0x1094981c00000038, 0x1094981c00000039, 0x1013971a8000003a, 0x1013971a8000003b,
+	0x1013971a8000003a, 0x1013971a8000003b, 0x0f1295990000003c, 0x0f1295990000003d,
+	0x0f1295990000003c, 0x0f1295990000003d, 0x0f1295990000003c, 0x0f1295990000003d,
+	0x0e9194980000003e, 0x0e9194980000003f, 0x0d90939680000040, 0x0d90939680000041,
+	0x0d90939680000040, 0x0d90939680000041, 0x0d0f929580000042, 0x0d0f929580000043,
+	0x0d0f929580000042, 0x0d0f929580000043, 0x0d0f929580000042, 0x0d0f929580000043,
+	0x0c0f119480000044, 0x0c0f119480000045, 0x0c0f119480000044, 0x0c0f119480000045,
+	0x0b8e109380000046, 0x0b8e109380000047, 0x0b8e109380000046, 0x0b8e109380000047,
+	0x0b8e109380000046, 0x0b8e109380000047, 0x0b0d901280000048, 0x0b0d901280000049,
+	0x0b0d901280000048, 0x0b0d901280000049, 0x0b0d901280000048, 0x0b0d901280000049,
+	0x0a8d0f118000004a, 0x0a8d0f118000004b, 0x0a8d0f118000004a, 0x0a8d0f118000004b,
+	0x0a8d0f118000004a, 0x0a8d0f118000004b, 0x0a0c0e908000004c, 0x0a0c0e908000004d,
+	0x0a0c0e908000004c, 0x0a0c0e908000004d, 0x010101010000007e, 0x010101010000007f,
+	0x010101010000007f, 0x010101010000007e, 0x030384048000007d, 0x030384048000007c,
+	0x030384048000007d, 0x030384048000007c, 0x030384850000007b, 0x030384850000007a,
+	0x0304048580000079, 0x0304048580000078, 0x0384050580000077, 0x0384050580000076,
+	0x0384850600000075, 0x0384850600000074, 0x0384858600000073, 0x0384858600000072,
+	0x0404858680000071, 0x0404858680000070, 0x040506070000006f, 0x040506070000006e,
+	0x048586070000006d, 0x048586070000006c, 0x048586878000006b, 0x048586878000006a,
+	0x0506070800000069, 0x0506070800000068, 0x0506078880000067, 0x0506078880000066,
+	0x0586878900000065, 0x0586878900000064, 0x0587080980000063, 0x0587080980000062,
+	0x0607088a00000061, 0x0607088a00000060, 0x0607890a8000005f, 0x0607890a8000005e,
+	0x0688098b0000005d, 0x0688098b0000005c, 0x07088a0b8000005b, 0x07088a0b8000005a,
+	0x07090a8c00000059, 0x07090a8c00000058, 0x07898b0c80000057, 0x07898b0c80000056,
+	0x080a0b8d80000055, 0x080a0b8d80000054, 0x088a8c8e00000053, 0x088a8c8e00000052,
+	0x090b0d0f00000051, 0x090b0d0f00000050, 0x098b8d8f8000004f, 0x098b8d8f8000004e,
+	0x0a0c0e908000004d, 0x0a0c0e908000004c, 0x0a8d0f118000004b, 0x0a8d0f118000004a,
+	0x0b0d901280000049, 0x0b0d901280000048, 0x0b8e109380000047, 0x0b8e109380000046,
+	0x0c0f119480000045, 0x0c0f119480000044, 0x0d0f929580000043, 0x0d0f929580000042,
+	0x0d90939680000041, 0x0d90939680000040, 0x0e9194980000003f, 0x0e9194980000003e,
+	0x0f1295990000003d, 0x0f1295990000003c, 0x1013971a8000003b, 0x1013971a8000003a,
+	0x1094981c00000039, 0x1094981c00000038, 0x1195999d80000037, 0x1195999d80000036,
+	0x12969b1f00000035, 0x12969b1f00000034, 0x13981c2080000033, 0x13981c2080000032,
+	0x14991da280000031, 0x14991da280000030, 0x159a9fa40000002f, 0x159a9fa40000002e,
+	0x171c21260000002d, 0x171c21260000002c, 0x181da2a80000002b, 0x181da2a80000002a,
+	0x199f24aa80000029, 0x199f24aa80000028, 0x1aa0a6ac80000027, 0x1aa0a6ac80000026,
+	0x1c22a8af00000025, 0x1c22a8af00000024, 0x1da42b3180000023, 0x1da42b3180000022,
+	0x1f262d3400000021, 0x1f262d3400000020, 0x21282fb70000001f, 0x21282fb70000001e,
+	0x22aab23a0000001d, 0x22aab23a0000001c, 0x24acb4bd0000001b, 0x24acb4bd0000001a,
+	0x26af37c000000019, 0x26af37c000000018, 0x28b1bac380000017, 0x28b1bac380000016,
+	0x2ab43dc700000015, 0x2ab43dc700000014, 0x2d37414b00000013, 0x2d37414b00000012,
+	0x2fba44cf00000011, 0x2fba44cf00000010, 0x323d48530000000f, 0x323d48530000000e,
+	0x34c04c578000000d, 0x34c04c578000000c, 0x37c3d05c8000000b, 0x37c3d05c8000000a,
+	0x3a4754e180000009, 0x3a4754e180000008, 0x3dcb596680000007, 0x3dcb596680000006,
+	0x404f5dec00000005, 0x404f5dec00000004, 0x4053e2f180000003, 0x4053e2f180000002,
 };
 
-static noinline int renorm_bits(Edge264MvcContext * restrict ctx, int bits) {
-	size_t bytes = get_bytes(&ctx->t.gb, bits >> 3);
-	ctx->t.gb.offset = shld(bytes, ctx->t.gb.offset, bits & -8);
-	ctx->t.gb.range <<= bits & -8;
-	return bits & 7;
-}
-
-static noinline int renorm_fixed(Edge264MvcContext * restrict ctx, int ret) {
-	size_t bytes = get_bytes(&ctx->t.gb, SIZE_BIT / 8 - 1);
-	ctx->t.gb.offset = shld(bytes, ctx->t.gb.offset, SIZE_BIT - 8);
-	ctx->t.gb.range <<= SIZE_BIT - 8;
-	return ret;
+static noinline uint64_t refill_offset(Edge264MvcContext * restrict ctx, uint64_t offset, int bytes) {
+	int pos = __builtin_ctzll(offset); // [bytes*8-1..63]
+	uint64_t bits = (uint64_t)get_bytes(&ctx->t.gb, bytes) >> (SIZE_BIT - bytes * 8);
+	return (offset ^ (uint64_t)1 << pos) | (bits * 2 + 1) << (pos - bytes * 8);
 }
 
 /**
@@ -259,52 +305,83 @@ static noinline int renorm_fixed(Edge264MvcContext * restrict ctx, int ret) {
  * as they take their addresses in these always_inline functions only. Kept in
  * ctx->t.gb (get_ae_inline, get_bypass), they went through memory at every bin,
  * adding a store-to-load round trip to the dependency chain from bin to bin.
+ * The value of the context may be loaded ahead of a branch by the caller.
  */
-static noinline size_t refill_offset(Edge264MvcContext * restrict ctx, size_t offset, int bytes) {
-	return shld(get_bytes(&ctx->t.gb, bytes), offset, bytes * 8);
-}
-
-static always_inline int get_ae_regs(Edge264MvcContext * restrict ctx, int ctxIdx, size_t *prange, size_t *poffset) {
-	size_t state = ctx->cabac[ctxIdx];
-	size_t range = *prange;
-	size_t offset = *poffset;
-	size_t shift = clz(range); // [0..SIZE_BIT-9]
-	size_t idx = (state & -4) + (range << shift >> (SIZE_BIT - 3));
-	size_t rangeLPS = (size_t)((uint8_t *)rangeTabLPS - 4)[idx] << (SIZE_BIT - 9 - shift);
+static always_inline int get_ae_state(Edge264MvcContext * restrict ctx, int ctxIdx, uint64_t state, uint64_t *prange, uint64_t *poffset) {
+	uint64_t range = *prange;
+	uint64_t offset = *poffset;
+	uint64_t rangeLPS = state << (range >> 58 & 24) & (uint64_t)255 << CABAC_RANGE_SHIFT;
 	range -= rangeLPS;
-	if (offset >= range) {
-		state ^= 255;
-		offset -= range;
-		range = rangeLPS;
-	}
-	ctx->cabac[ctxIdx] = transIdx[state];
-	if (__builtin_expect(range < 256, 0)) {
-		offset = refill_offset(ctx, offset, SIZE_BIT / 8 - 1);
-		range <<= SIZE_BIT - 8;
-	}
+	uint64_t mps; // -1 for the most probable symbol, 0 for the least probable one
+	#ifdef __x86_64__ // compilers turn the C version into a branch
+		uint64_t diff = offset;
+		__asm__("subq %[range], %[diff]\n\t"
+			"cmovcq %[offset], %[diff]\n\t"
+			"cmovncq %[rangeLPS], %[range]\n\t"
+			"sbbq %[mps], %[mps]"
+			: [diff] "+&r" (diff), [range] "+&r" (range), [mps] "=&r" (mps)
+			: [offset] "r" (offset), [rangeLPS] "r" (rangeLPS) : "cc");
+		offset = diff;
+	#else
+		mps = -(uint64_t)(offset < range);
+		offset = mps ? offset : offset - range;
+		range = mps ? range : rangeLPS;
+	#endif
+	int shift = __builtin_clzll(range);
+	int next = (uint8_t)(state ^ mps);
+	range <<= shift;
+	offset <<= shift;
+	ctx->cabac[ctxIdx] = cabac_next[next];
+	if (CABAC_NEEDS_REFILL(offset))
+		offset = refill_offset(ctx, offset, 4);
 	*prange = range;
 	*poffset = offset;
-	return state & 1;
+	return next & 1;
 }
 
-static always_inline int get_bypass_regs(Edge264MvcContext * restrict ctx, size_t *prange, size_t *poffset) {
-	size_t range = *prange;
-	size_t offset = *poffset;
-	if (__builtin_expect(range < 512, 0)) {
-		// as renorm_bits(ctx, SIZE_BIT - 9), whose bits & 7 remain in range
-		offset = refill_offset(ctx, offset, (SIZE_BIT - 9) >> 3);
-		range <<= (SIZE_BIT - 9) & -8;
-	}
-	range >>= 1;
-	size_t binVal = offset >= range;
-	*poffset = binVal ? offset - range : offset;
-	*prange = range;
+static always_inline int get_ae_regs(Edge264MvcContext * restrict ctx, int ctxIdx, uint64_t *prange, uint64_t *poffset) {
+	return get_ae_state(ctx, ctxIdx, ctx->cabac[ctxIdx], prange, poffset);
+}
+
+static always_inline int get_bypass_regs(Edge264MvcContext * restrict ctx, uint64_t *prange, uint64_t *poffset) {
+	uint64_t half = *prange >> 1;
+	uint64_t offset = *poffset;
+	int binVal = offset >= half;
+	offset = (binVal ? offset - half : offset) << 1;
+	if (CABAC_NEEDS_REFILL(offset))
+		offset = refill_offset(ctx, offset, 4);
+	*poffset = offset;
 	return binVal;
 }
 
+/**
+ * Reads the bypass bins of a number binarized as a unary prefix, then as many
+ * suffix bits plus k0 (UEGk, 9.3.2.3), then a sign bit, from a single division
+ * giving n bins. Returns the suffix value (without the offset due to the prefix)
+ * and sets *pk to k0 plus the number of ones in the prefix (at most kmax).
+ */
+static always_inline int get_bypass_uegk(Edge264MvcContext * restrict ctx, int n, int k0, int kmax, uint64_t *prange, uint64_t *poffset) {
+	uint64_t offset = *poffset;
+	for (int pos; (pos = __builtin_ctzll(offset)) > CABAC_RANGE_SHIFT - 1 - n;)
+		offset = refill_offset(ctx, offset, min(pos >> 3, SIZE_BIT / 8));
+	uint64_t range = *prange >> n;
+	uint64_t quo = offset / range; // contains n bypass bins in lsb
+	uint64_t rem = offset % range;
+	int k = __builtin_clzll(~quo << (64 - n) | (uint64_t)1 << (63 - (kmax - k0)));
+	int unused = n - k * 2 - 2 - k0;
+	k += k0;
+	int val = (1 << k) + ((unsigned)(quo >> unused >> 1) & ((1 << k) - 1));
+	val = (quo & (uint64_t)1 << unused) ? -val : val;
+	offset = ((quo & (((uint64_t)1 << unused) - 1)) * range + rem) << (n - unused);
+	if (CABAC_NEEDS_REFILL(offset))
+		offset = refill_offset(ctx, offset, 4);
+	*poffset = offset;
+	return val;
+}
+
 static inline int get_ae_inline(Edge264MvcContext * restrict ctx, int ctxIdx) {
-	size_t range = ctx->t.gb.range;
-	size_t offset = ctx->t.gb.offset;
+	uint64_t range = ctx->t.gb.range;
+	uint64_t offset = ctx->t.gb.offset;
 	int binVal = get_ae_regs(ctx, ctxIdx, &range, &offset);
 	ctx->t.gb.range = range;
 	ctx->t.gb.offset = offset;
@@ -315,18 +392,10 @@ static noinline int get_ae(Edge264MvcContext * restrict ctx, int ctxIdx) {
 	return get_ae_inline(ctx, ctxIdx);
 }
 
-static inline int get_bypass(Edge264MvcContext *ctx) {
-	size_t range = ctx->t.gb.range;
-	size_t offset = ctx->t.gb.offset;
-	int binVal = get_bypass_regs(ctx, &range, &offset);
-	ctx->t.gb.range = range;
-	ctx->t.gb.offset = offset;
-	return binVal;
-}
-
 static int cabac_start(Edge264MvcContext *ctx) {
 	// reclaim bits from cache while realigning with CPB on a byte boundary
-	int extra_bits = SIZE_BIT - 1 - ctz(ctx->t.gb.lsb_cache);
+	#if SIZE_BIT == 64
+	int extra_bits = SIZE_BIT - 1 - ctz(ctx->t.gb.lsb_cache) + 8; // leave a byte for the trailing set bit
 	while (extra_bits >= 8) {
 		int32_t i = 0;
 		if (ctx->t.gb.CPB <= ctx->t.gb.end)
@@ -334,7 +403,11 @@ static int cabac_start(Edge264MvcContext *ctx) {
 		ctx->t.gb.CPB -= 1 + ((big_endian32(i) & 0xffffff) == 3);
 		extra_bits -= 8;
 	}
-	int shift = extra_bits & 7;
+	uint64_t offset = (shld(ctx->t.gb.lsb_cache, ctx->t.gb.msb_cache, extra_bits & 7) & -256) | 128;
+	#else
+	uint64_t offset = (uint64_t)ctx->t.gb.msb_cache << 32 | ctx->t.gb.lsb_cache;
+	offset <<= (63 - __builtin_ctzll(offset)) & 7;
+	#endif
 	// cabac_alignment_one_bit is non-normative padding: the spec writes it as 1s,
 	// but it carries no decodable information and ffmpeg does not verify it - it
 	// just byte-aligns and starts the arithmetic engine. Verifying the bits are all
@@ -343,23 +416,34 @@ static int cabac_start(Edge264MvcContext *ctx) {
 	// the DPB into a mid-stream stall). Accept the byte-aligned position regardless;
 	// a genuinely misparsed header still fails later (slice-data / end checks, and
 	// the conformance suite). Verified byte-identical to ffmpeg on such a stream.
-	int ret = 0;
-	ctx->t.gb.offset = shld(ctx->t.gb.lsb_cache, ctx->t.gb.msb_cache, shift); // offset and msb_cache are the same memory slot
-	ctx->t.gb.range = (size_t)510 << (SIZE_BIT - 9);
-	ctx->t.gb.offset = (ctx->t.gb.offset < ctx->t.gb.range) ? ctx->t.gb.offset : ctx->t.gb.range; // protection against invalid bitstream
-	return ret;
+	uint64_t range = (uint64_t)510 << CABAC_RANGE_SHIFT;
+	ctx->t.gb.range = range;
+	ctx->t.gb.offset = (offset < range) ? offset : range | (offset & -offset); // protection against invalid bitstream
+	return 0;
 }
 
 static int cabac_terminate(Edge264MvcContext *ctx) {
-	int extra = SIZE_BIT - 9 - clz(ctx->t.gb.range); // [0..SIZE_BIT-9]
-	ctx->t.gb.range -= (size_t)2 << extra;
-	if (ctx->t.gb.offset < ctx->t.gb.range) {
-		if (ctx->t.gb.range >= 256)
-			return 0;
-		return renorm_fixed(ctx, 0);
+	uint64_t range = ctx->t.gb.range - ((uint64_t)2 << CABAC_RANGE_SHIFT);
+	uint64_t offset = ctx->t.gb.offset;
+	if (offset < range) {
+		int shift = __builtin_clzll(range); // 0..1
+		offset <<= shift;
+		if (CABAC_NEEDS_REFILL(offset))
+			offset = refill_offset(ctx, offset, 4);
+		ctx->t.gb.range = range << shift;
+		ctx->t.gb.offset = offset;
+		return 0;
 	} else {
-		// reclaim the extra bits minus alignment bits, then refill the cache
-		ctx->t.gb.msb_cache = (ctx->t.gb.offset * 2 + 1) << (SIZE_BIT - 1 - (extra & -8));
+		// reclaim the bits read ahead minus alignment bits, then refill the caches
+		int extra = CABAC_RANGE_SHIFT - 1 - __builtin_ctzll(offset);
+		offset <<= 9 + (extra & 7);
+		#if SIZE_BIT == 32
+			ctx->t.gb.msb_cache = offset >> 32;
+			if ((ctx->t.gb.lsb_cache = offset))
+				return 1;
+		#else
+			ctx->t.gb.msb_cache = offset;
+		#endif
 		return refill(&ctx->t.gb, 1);
 	}
 }
@@ -367,25 +451,24 @@ static int cabac_terminate(Edge264MvcContext *ctx) {
 
 
 /**
- * Initialise CABAC's context variables using vector code (9.3.1.1).
- *
- * Considering the bottleneck of memory access, this is probably just as fast
- * as copying from precomputed values. Please refrain from providing a default,
- * unoptimised version.
+ * Initialise CABAC's context variables using vector code (9.3.1.1), but for the
+ * lookup of the values of rangeTabLPS that they hold.
  */
 static void cabac_init(Edge264MvcContext *ctx) {
 	i8x16 mul = set16(max(ctx->t.QP[0] - ctx->t.QpBdOffset_Y, 0) + 4096); // SliceQPY, QP[0] being QP'Y
 	i8x16 c1 = set8(1), c64 = set8(64), c126 = set8(126);
 	const i8x16 *src = (i8x16 *)cabac_context_init[ctx->t.cabac_init_idc];
-	for (i8x16 *dst = ctx->cabac_v; dst < ctx->cabac_v + 64; dst++, src += 2) {
+	// those from 460 are for Cb and Cr in 4:4:4
+	int count = ctx->t.ChromaArrayType < 3 ? 464 : 1024;
+	for (uint64_t *dst = ctx->cabac; dst < ctx->cabac + count; dst += 16, src += 2) {
 		i16x8 sum0 = maddxbs(mul, src[0]) >> 4;
 		i16x8 sum1 = maddxbs(mul, src[1]) >> 4;
 		i8x16 min = minu8(packus16(sum0, sum1), c126);
 		i8x16 mask = c64 > min;
 		i8x16 preCtxState = maxu8(min, c1);
 		i8x16 pStateIdx = preCtxState ^ mask;
-		i8x16 shift = pStateIdx + pStateIdx;
-		*dst = shift + shift + mask + c1; // pStateIdx << 2 | valMPS (middle bit is for transIdxLPS/MPS)
+		union { uint8_t q[16]; i8x16 v; } state = {.v = ((pStateIdx + pStateIdx) & 127) - mask}; // pStateIdx << 1 | !valMPS
+		for (int i = 0; i < 16; i++)
+			dst[i] = cabac_next[state.q[i] < 2 ? state.q[i] + 2 : 257 - state.q[i]]; // from a neighbouring state
 	}
-	ctx->cabac[276] = 252;
 }

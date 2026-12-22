@@ -351,7 +351,7 @@
  * maintain, this function is designed to be simple and compact.
  */
 #if CABAC
-	static noinline void parse_residual_coeffs_cabac(Edge264MvcContext * restrict ctx, uint64_t significant_coeff_flags, size_t range, size_t offset) {
+	static noinline void parse_residual_coeffs_cabac(Edge264MvcContext * restrict ctx, uint64_t significant_coeff_flags, uint64_t range, uint64_t offset) {
 		// Now loop on set bits to parse all non-zero coefficients.
 		int ctxIdx0 = ctx->ctxIdxOffsets[3] + 1;
 		int ctxIdx1 = ctx->ctxIdxOffsets[3] + 5;
@@ -365,39 +365,12 @@
 				coeff_level = 2;
 				while (get_ae_regs(ctx, ctxIdx1, &range, &offset) && ++coeff_level != 15)
 					continue;
-				#if SIZE_BIT == 32
-					if (coeff_level == 15) {
-						// the largest value to encode is -2^(14+7)+14, for which k=20 (see 9.3.2.3)
-						int k = 0;
-						while (get_bypass_regs(ctx, &range, &offset) && k < 20)
-							k++;
-						coeff_level = 1;
-						while (k--)
-							coeff_level += coeff_level + get_bypass_regs(ctx, &range, &offset);
-						coeff_level += 14;
-					}
+				if (coeff_level != 15)
 					coeff_level = get_bypass_regs(ctx, &range, &offset) ? -coeff_level : coeff_level;
-				#elif SIZE_BIT == 64
-					if (coeff_level != 15) {
-						coeff_level = get_bypass_regs(ctx, &range, &offset) ? -coeff_level : coeff_level;
-					} else {
-						// we need at least 51 bits in offset to get 42 bits with a division by 9 bits
-						ctx->t.gb.range = range;
-						ctx->t.gb.offset = offset;
-						int zeros = clz(ctx->t.gb.range);
-						if (zeros > 64 - 51)
-							zeros = renorm_bits(ctx, zeros);
-						size_t range42 = ctx->t.gb.range >> 42;
-						size_t quo = ctx->t.gb.offset / range42; // contains 42 bypass bits in lsb
-						size_t rem = ctx->t.gb.offset % range42;
-						int k = clz(~quo << (64 - 42) | (size_t)1 << (64 - 21));
-						int unused = 42 - k * 2 - 2;
-						coeff_level = 14 + (1 << k) + ((unsigned)(quo >> unused >> 1) & ((1 << k) - 1));
-						coeff_level = (quo & (size_t)1 << unused) ? -coeff_level : coeff_level;
-						offset = (quo & (((size_t)1 << unused) - 1)) * range42 + rem;
-						range = range42 << unused;
-					}
-				#endif
+				else { // the largest value to encode is -2^(14+7)+14, for which k=20
+					coeff_level = get_bypass_uegk(ctx, 42, 0, 20, &range, &offset);
+					coeff_level += coeff_level < 0 ? -14 : 14;
+				}
 				ctxIdx0 = ctx->ctxIdxOffsets[3];
 				ctxIdx1 = ctxIdx0 + ctx->coeff_abs_inc[ctxIdx1 - ctxIdx0 - 5];
 			}
@@ -413,30 +386,38 @@
 	
 	static noinline void parse_residual_block_8x8_cabac(Edge264MvcContext * restrict ctx, int startIdx, int endIdx) {
 		uint64_t significant_coeff_flags = 0;
-		size_t range = ctx->t.gb.range;
-		size_t offset = ctx->t.gb.offset;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		int i = startIdx;
+		int sig = ctx->ctxIdxOffsets[1] + ctx->sig_inc[i];
 		do {
-			if (get_ae_regs(ctx, ctx->ctxIdxOffsets[1] + ctx->sig_inc[i], &range, &offset)) {
+			// load what both outcomes need next ahead of the branch, for it to be
+			// there once a misprediction is found
+			int last = ctx->ctxIdxOffsets[2] + ctx->last_inc[i];
+			int next_sig = ctx->ctxIdxOffsets[1] + ctx->sig_inc[i + 1];
+			uint64_t last_state = ctx->cabac[last];
+			if (get_ae_regs(ctx, sig, &range, &offset)) {
 				significant_coeff_flags |= (uint64_t)1 << i;
-				if (get_ae_regs(ctx, ctx->ctxIdxOffsets[2] + ctx->last_inc[i], &range, &offset))
+				if (get_ae_state(ctx, last, last_state, &range, &offset))
 					break;
 			}
+			sig = next_sig;
 		} while (++i < endIdx);
 		significant_coeff_flags |= (uint64_t)1 << i;
 		parse_residual_coeffs_cabac(ctx, significant_coeff_flags, range, offset);
 	}
 	
 	static noinline void parse_residual_block_cabac(Edge264MvcContext * restrict ctx, int startIdx, int endIdx) {
-		// we could preload all states in a vector, but cache misses aren't an issue here
 		unsigned significant_coeff_flags = 0;
-		size_t range = ctx->t.gb.range;
-		size_t offset = ctx->t.gb.offset;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		int i = startIdx;
+		int sig = ctx->ctxIdxOffsets[1], last = ctx->ctxIdxOffsets[2];
 		do {
-			if (get_ae_regs(ctx, ctx->ctxIdxOffsets[1] + i, &range, &offset)) {
+			uint64_t last_state = ctx->cabac[last + i]; // ahead of the branch, as above
+			if (get_ae_regs(ctx, sig + i, &range, &offset)) {
 				significant_coeff_flags |= 1 << i;
-				if (get_ae_regs(ctx, ctx->ctxIdxOffsets[2] + i, &range, &offset))
+				if (get_ae_state(ctx, last + i, last_state, &range, &offset))
 					break;
 			}
 		} while (++i < endIdx);
@@ -1285,56 +1266,25 @@ static noinline void CAFUNC(parse_inter_residual)
 #else
 	static noinline i16x8 parse_mvd_pair_cabac(Edge264MvcContext *ctx, const uint8_t *absMvd_lx, int i4x4) {
 		i16x8 res;
+		uint64_t range = ctx->t.gb.range;
+		uint64_t offset = ctx->t.gb.offset;
 		for (int ctxBase = 40, i = 0;;) {
 			int sum = absMvd_lx[ctx->absMvd_A[i4x4] + i] + absMvd_lx[ctx->absMvd_B[i4x4] + i];
 			int ctxIdx = ctxBase + (sum >= 3) + (sum > 32);
 			int mvd = 0;
 			ctxBase += 3;
-			while (mvd != 9 && get_ae_inline(ctx, ctxIdx))
+			while (mvd != 9 && get_ae_regs(ctx, ctxIdx, &range, &offset))
 				ctxIdx = ctxBase + min(mvd++, 3);
 			if (mvd == 9) {
-				#if SIZE_BIT == 32
-					// we need at least 21 bits in offset to get 12 bypass bits (max prefix size)
-					int zeros = clz(ctx->t.gb.range);
-					if (zeros > 32 - 21)
-						zeros = renorm_bits(ctx, zeros);
-					unsigned range = ctx->t.gb.range >> (32 - 9 - zeros); // maximum shift to get as many bypass bits as possible
-					unsigned quo = ctx->t.gb.offset / range; // contains 32-9-zeros bypass bits in lsb
-					unsigned rem = ctx->t.gb.offset % range;
-					int k = 3 + clz(~quo << (zeros + 9) | 1 << (32 - 12));
-					int unused = 32 - 9 - zeros - k * 2 + 1;
-					if (__builtin_expect(unused < 0, 0)) {
-						unsigned ref = get_bytes(&ctx->t.gb, 3);
-						unsigned div = shld(ref, rem, -unused);
-						quo = shld((div / range) << (32 + unused), quo, -unused);
-						rem = shld(ref << -unused, div % range, 24 + unused);
-						range <<= 24 + unused;
-						unused = 0;
-					}
-					mvd = 1 + (1 << k) + (quo >> unused >> 1 & ((1 << k) - 1));
-					mvd = (quo & 1 << unused) ? -mvd : mvd;
-					ctx->t.gb.offset = (quo & ((1 << unused) - 1)) * range + rem;
-					ctx->t.gb.range = range << unused;
-				#else
-					// we need at least 36 bits in offset to get 27 bypass bits (max code size)
-					int zeros = clz(ctx->t.gb.range);
-					if (zeros > 64 - 36)
-						zeros = renorm_bits(ctx, zeros);
-					size_t range = ctx->t.gb.range >> 27; // shift to get exactly 27 bypass bits
-					size_t quo = ctx->t.gb.offset / range; // contains 27 bypass bits in lsb
-					size_t rem = ctx->t.gb.offset % range;
-					int k = 3 + clz(~quo << (64 - 27) | (size_t)1 << (64 - 12));
-					int unused = 27 - k * 2 + 1;
-					mvd = 1 + (1 << k) + ((unsigned)(quo >> unused >> 1) & ((1 << k) - 1));
-					mvd = (quo & (size_t)1 << unused) ? -mvd : mvd;
-					ctx->t.gb.offset = (quo & (((size_t)1 << unused) - 1)) * range + rem;
-					ctx->t.gb.range = range << unused;
-				#endif
+				mvd = get_bypass_uegk(ctx, 27, 3, 14, &range, &offset);
+				mvd += mvd < 0 ? -1 : 1;
 			} else if (mvd > 0) {
-				mvd = get_bypass(ctx) ? -mvd : mvd;
+				mvd = get_bypass_regs(ctx, &range, &offset) ? -mvd : mvd;
 			}
 			
 			if (++i == 2) {
+				ctx->t.gb.range = range;
+				ctx->t.gb.offset = offset;
 				res[1] = mvd;
 				log_mb(ctx, "[%d,%d],", res[0], res[1]);
 				return res;

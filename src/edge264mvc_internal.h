@@ -174,8 +174,8 @@ typedef int32_t i32x16 __attribute__((vector_size(64))); // for initialization o
 typedef struct {
 	const uint8_t *CPB; // memory address of the next byte to load in caches
 	const uint8_t *end; // first byte past end of buffer, capped to 001 or 000 sequence when detected
-	union { size_t lsb_cache; size_t range; };
-	union { size_t msb_cache; size_t offset; };
+	union { size_t lsb_cache; uint64_t range; };
+	union { size_t msb_cache; uint64_t offset; };
 } Edge264MvcGetBits;
 
 
@@ -598,7 +598,7 @@ typedef struct Edge264MvcContext {
 	int8_t mbaff_left_halves; // MBAFF with constrained_intra_pred_flag: the upper and lower halves of the chroma samples left of the macroblock are not available (bits 0-1)
 	int8_t unavail16x16; // unavailability of the neighbouring A/B/C/D macroblocks (bits 0-3)
 	union { int8_t nC_inc[3][16]; i8x16 nC_inc_v[3]; }; // stores the intra/inter default increment from unavailable neighbours (9.3.3.1.1.9)
-	union { uint8_t cabac[1024]; i8x16 cabac_v[64]; };
+	uint64_t cabac[1024]; // see cabac_next
 	
 	// neighbouring offsets (relative to the start of each array in mb)
 	union { int16_t A4x4_int8[16]; i16x16 A4x4_int8_v; };
@@ -1935,11 +1935,8 @@ static noinline int get_se16(Edge264MvcGetBits *gb, int lower, int upper);
 	#define get_ue32 get_ue16
 	#define get_se32 get_se16
 #endif
-static noinline int renorm_bits(Edge264MvcContext * restrict ctx, int bits);
-static int renorm_fixed(Edge264MvcContext * restrict ctx, int ret);
 static inline int get_ae_inline(Edge264MvcContext * restrict ctx, int ctxIdx);
 static noinline int get_ae(Edge264MvcContext * restrict ctx, int ctxIdx);
-static inline int get_bypass(Edge264MvcContext *ctx);
 static int cabac_start(Edge264MvcContext *ctx);
 static int cabac_terminate(Edge264MvcContext *ctx);
 static void cabac_init(Edge264MvcContext *ctx);

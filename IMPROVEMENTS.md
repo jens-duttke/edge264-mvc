@@ -39,7 +39,7 @@ Measured on an 8-core / 16-thread laptop CPU, by running the builds in turns so 
 | Hold each CABAC context along with its four LPS ranges, and the range always normalized, so that a bin needs a single table lookup before its arithmetic, and choose between MPS and LPS without a branch (`cabac_next`) | 2% to 6% less time single-threaded, up to 6% less with 16 threads |
 | Prefetch reference samples 128 bytes ahead, and each row of them once per 64 bytes rather than for every block (`prefetch_reference`) | 1% to 5% less time single-threaded on 720p, 1080p and Blu-ray video and 3% to 8% on 4K, no gain with 16 threads |
 | Compare the motion of macroblocks that are a single block at once, to skip those without any filtered edge earlier (`whole_mb_bS`), and filter the left and top edges of a macroblock without transposing all of it when its inner edges need no filter (`deblock_outer_8bit`) | up to 3% less time single-threaded, no gain with 16 threads |
-| Wake a task as soon as the reference row it needs is final in pictures below 1080p, whose few rows bound how many of them decode at once, instead of two rows later | 6% to 11% less time on 480p with 16 threads, for about 20% more CPU time; no gain on 720p, and with the default number of threads none on 480p either and up to 5% more time on 720p |
+| Wake a task as soon as the reference row it needs is final in pictures below 1080p, whose few rows bound how many of them decode at once, instead of two rows later | up to 12% less time on wide-screen video of less than 960 rows, and 6% to 11% less on 480p with 16 threads, but no gain on 480p with the default number of threads and up to 5% more time on 720p; about 5% to 20% more CPU time |
 
 ## MVC / stereo correctness
 
